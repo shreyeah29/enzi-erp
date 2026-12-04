@@ -8,7 +8,11 @@ import {
   type CountPlan,
   type CustomerIn,
   type EnrolIn,
+  type AdjustmentLineIn,
+  type AdjustmentRequest,
   type GroupEnquiry,
+  type HeldSale,
+  type IncomingTransfer,
   MeSchema,
   type MemberSummary,
   MfaEnrolSchema,
@@ -18,6 +22,7 @@ import {
   type PaymentResultIn,
   type PickList,
   type PickListDetail,
+  type PinStaff,
   type PunchIn,
   type PutawayTask,
   type Receipt,
@@ -27,6 +32,8 @@ import {
   type Sale,
   type Session,
   type SimilarItem,
+  type StoreException,
+  type StoreTransfer,
   TokenPairSchema,
   type WmsReceipt,
 } from './types.js';
@@ -50,6 +57,11 @@ export function endpoints(api: ApiClient) {
       me: () => api.get('/auth/me', { schema: MeSchema }),
       mfaEnrol: () => api.post('/auth/mfa/enrol', undefined, { schema: MfaEnrolSchema }),
       mfaConfirm: (code: string) => api.post('/auth/mfa/confirm', { code }, { schema: TokenPairSchema }),
+      /** Staff on this registered device who can sign in with a PIN (device token header). */
+      pinStaff: () => api.get<PinStaff[]>('/auth/pin-login/staff', { auth: false }),
+      pinLogin: (userId: string, pin: string) =>
+        api.post('/auth/pin-login', { userId, pin }, { auth: false, schema: TokenPairSchema }),
+      setPin: (currentPassword: string, pin: string) => api.post<void>('/auth/pin', { currentPassword, pin }),
     },
     /** Health ping for the connectivity banner (AC-28). Not authenticated; 503 when the API is degraded. */
     health: (signal?: AbortSignal) =>
@@ -86,6 +98,17 @@ export function endpoints(api: ApiClient) {
       /** Online only (AC-28). The caller keeps `key` and `body` for a retry so the API completes the sale once. */
       completeSale: (saleId: string, body: CompleteIn, key: string) =>
         post<CompletedSale>(pos(`/sales/${saleId}/complete`), body, key),
+      /** Ask for a void; a Store Manager decides it (on the till with their PIN, or in the approvals inbox). */
+      requestVoid: (saleId: string, reason: string) =>
+        post<Sale & { approvalRequestId: string }>(pos(`/sales/${saleId}/void`), { reason }),
+      decideVoid: (
+        saleId: string,
+        b: { managerUserId: string; pin: string; decision: 'approve' | 'reject'; comment?: string },
+      ) => post<Sale & { approvalStatus: string }>(pos(`/sales/${saleId}/void/decision`), b),
+      holdSale: (saleId: string, note?: string) =>
+        post<Sale>(pos(`/sales/${saleId}/hold`), note ? { note } : {}),
+      recallSale: (saleId: string) => post<Sale>(pos(`/sales/${saleId}/recall`), {}),
+      heldSales: (sessionId: string) => api.get<HeldSale[]>(pos(`/sessions/${sessionId}/held-sales`)),
       receipt: (saleId: string) => api.get<Receipt>(pos(`/sales/${saleId}/receipt`)),
       reprint: (saleId: string) => post<Receipt>(pos(`/sales/${saleId}/reprint`), {}),
       sendReceipt: (saleId: string, channel: 'whatsapp' | 'email') =>
@@ -165,6 +188,27 @@ export function endpoints(api: ApiClient) {
           { lines },
           key,
         ),
+    },
+
+    inv: {
+      incomingTransfers: (locationId: string) =>
+        api.get<IncomingTransfer[]>('/store/transfers/incoming', { query: { locationId } }),
+      transfer: (id: string) => api.get<StoreTransfer>(`/store/transfers/${id}`),
+      /** AC-31: the scanned quantities, submitted once; the key is kept until it succeeds. */
+      receiveTransfer: (id: string, scans: { barcode: string; qty: number }[], key?: string) =>
+        post<StoreTransfer>(`/store/transfers/${id}/receive`, { scans }, key),
+      adjustmentRequests: (locationId: string) =>
+        api.get<AdjustmentRequest[]>('/store/adjustment-requests', { query: { locationId } }),
+      requestAdjustment: (
+        b: { locationId: string; reasonCode: string; note?: string; lines: AdjustmentLineIn[] },
+        key?: string,
+      ) => post<AdjustmentRequest>('/store/adjustment-requests', b, key),
+    },
+
+    ctl: {
+      /** CTL exceptions at the store, read through the Back Office route (ctl.exception.view, scoped by CTL). */
+      storeExceptions: (locationId: string) =>
+        api.get<StoreException[]>('/admin/ctl/exceptions', { query: { locationId, status: 'active' } }),
     },
 
     hr: {

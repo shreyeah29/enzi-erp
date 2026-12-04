@@ -31,6 +31,11 @@ export const MeSchema = z.object({
     }),
   ),
   permissions: z.array(z.string()),
+  /** A staff PIN is set (spec §7.7); PIN sign-in on the till needs one. */
+  pinSet: z.boolean().optional(),
+  pinLocked: z.boolean().optional(),
+  /** Set when this is a PIN session bound to a registered device. */
+  deviceId: z.string().nullable().optional(),
 });
 export type Me = z.infer<typeof MeSchema>;
 
@@ -150,6 +155,12 @@ export interface Sale {
   creditNoteNo: string | null;
   status: 'cart' | 'completed' | 'voided' | 'abandoned';
   completedAt: string | null;
+  /** Set while the cart is on hold (parked); recall it to continue. */
+  heldAt?: string | null;
+  holdNote?: string | null;
+  /** The approval request of a void, once one was asked for. */
+  voidApprovalId?: string | null;
+  voidReason?: string | null;
   lines: SaleLine[];
   payments: Payment[];
   /** addLine only: the store does not have the quantity free (§10.7). */
@@ -407,4 +418,79 @@ export interface AttendanceDay {
 export interface MyAttendance {
   days: AttendanceDay[];
   punches: Punch[];
+}
+
+// ---------- staff PIN sign-in (platform auth) ----------
+export interface PinStaff {
+  userId: string;
+  displayName: string;
+}
+
+// ---------- held carts (modules/pos) ----------
+export interface HeldSale {
+  id: string;
+  saleNo: string;
+  heldAt: string;
+  holdNote: string | null;
+  grossAmount: Money;
+  customerId: string | null;
+  heldByName: string | null;
+  lineCount: number;
+  itemCount: number;
+}
+
+// ---------- store transfers and adjustments (modules/inv, /store/*) ----------
+export interface StoreSkuFields {
+  skuId: string;
+  skuCode: string | null;
+  styleName: string | null;
+  colourName: string | null;
+  sizeCode: string | null;
+  barcode: string | null;
+}
+export interface IncomingTransfer {
+  id: string;
+  transferNo: string;
+  fromLocationId: string;
+  toLocationId: string;
+  transferType: string;
+  status: string;
+  dispatchedAt: string | null;
+}
+export interface StoreTransferLine extends StoreSkuFields {
+  id: string;
+  lineNo: number;
+  qtyRequested: number;
+  qtyDispatched: number | null;
+  qtyReceived: number | null;
+  qtyVariance: number | null;
+}
+export interface StoreTransfer extends IncomingTransfer {
+  lines: StoreTransferLine[];
+}
+export interface AdjustmentRequest {
+  id: string;
+  adjustmentNo: string;
+  locationId: string;
+  note: string | null;
+  status: 'requested' | 'approved' | 'posted' | 'rejected';
+  createdAt: string;
+}
+export interface AdjustmentLineIn {
+  barcode: string;
+  qtyDelta: number;
+  stockStatus: 'available' | 'damaged';
+}
+
+// ---------- CTL exceptions (read as `/admin/ctl/exceptions`) ----------
+export interface StoreException {
+  id: string;
+  exceptionType: string;
+  title: string;
+  severity: string;
+  status: string;
+  deadlineAt: string;
+  ownerName: string;
+  overdue: boolean;
+  createdAt: string;
 }

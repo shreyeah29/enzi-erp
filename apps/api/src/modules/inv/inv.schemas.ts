@@ -216,3 +216,33 @@ export const AdjustmentListQuery = z.object({
   locationId: z.uuid().optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });
+
+// ---------- ENZI Store (`/store/*`, spec §8.2 POS row "transfers/incoming, adjustment-requests") ----------
+export const StoreLocationQuery = z.object({
+  locationId: z.uuid(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+/** A store adjustment request: lines by scanned barcode (or SKU id), signed whole-unit quantity changes. */
+export const StoreAdjustmentIn = z
+  .object({
+    locationId: z.uuid(),
+    reasonCode: z.string().min(1).max(20),
+    note: z.string().max(2000).optional(),
+    lines: z
+      .array(
+        z
+          .object({
+            skuId: z.uuid().optional(),
+            barcode: z.string().min(1).max(50).optional(),
+            stockStatus: z.enum(['available', 'damaged']).default('available'),
+            qtyDelta: IntQty.refine((v) => v !== 0, 'qtyDelta must not be zero'),
+            note: z.string().max(2000).optional(),
+          })
+          .strict()
+          .refine((v) => !!v.skuId !== !!v.barcode, 'exactly one of skuId / barcode'),
+      )
+      .min(1)
+      .max(500),
+  })
+  .strict();

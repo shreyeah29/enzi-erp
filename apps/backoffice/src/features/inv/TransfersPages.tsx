@@ -33,6 +33,7 @@ import { LocationFilter, signed, StatusFilter, useLocationLabel, useReasonOption
 
 export function TransfersPage() {
   const inv = useInvApi();
+  const { can } = useAuth();
   const navigate = useNavigate();
   const loc = useLocationLabel();
   const [status, setStatus] = useState<string | null>(null);
@@ -71,6 +72,13 @@ export function TransfersPage() {
   return (
     <ListPage
       title="Transfers"
+      actions={
+        can('inv.transfer.create') && (
+          <Button size="xs" onClick={() => void navigate({ to: '/inventory/transfers/new' })}>
+            New transfer
+          </Button>
+        )
+      }
       description="Stock transfers between the warehouse and stores (spec §5.10.3)."
       label="Transfers"
       rows={q.data}

@@ -270,6 +270,8 @@ export function finApi(api: ApiClient) {
 
     invoices: (q: Query) => api.get<SupplierInvoice[]>('/admin/supplier-invoices', { query: q }),
     invoice: (id: string) => api.get<SupplierInvoiceDetail>(`/admin/supplier-invoices/${id}`),
+    createInvoice: (b: Record<string, unknown>) =>
+      api.post<SupplierInvoiceDetail>('/admin/supplier-invoices', b),
     approveInvoice: (id: string) => api.post<SupplierInvoice>(`/admin/supplier-invoices/${id}/approve`),
     holdInvoice: (id: string, b: { hold: boolean; reason?: string }) =>
       api.post<SupplierInvoice>(`/admin/supplier-invoices/${id}/hold`, b),

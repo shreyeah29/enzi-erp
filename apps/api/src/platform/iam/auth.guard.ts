@@ -36,6 +36,11 @@ export class AuthGuard implements CanActivate {
     if (!user || user.status !== 'active')
       throw AppError.unauthorized('Account is not active', 'ACCOUNT_INACTIVE');
     const ctx = RequestContext.current();
+    // A PIN session is bound to its device: every request must carry that device's token, still active (§7.7).
+    if (claims.dev) {
+      await this.auth.assertSameDevice(claims.dev, req.headers['x-device-token']);
+      ctx.deviceId = claims.dev;
+    }
     ctx.actor = { type: 'user', id: claims.sub, email: claims.email, mfa: claims.mfa };
     const mfaPendingOk = this.reflector.getAllAndOverride<boolean>(ALLOW_MFA_PENDING_KEY, targets);
     if (user.mfa_required && !claims.mfa && !mfaPendingOk) {

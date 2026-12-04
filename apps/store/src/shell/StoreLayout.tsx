@@ -7,7 +7,12 @@ import {
   IconCash,
   IconClipboardList,
   IconDeviceDesktopCog,
+  IconAdjustments,
+  IconAlertTriangle,
+  IconBan,
+  IconKey,
   IconLogout,
+  IconTruckDelivery,
   IconPackageImport,
   IconSearch,
   IconShoppingCart,
@@ -15,8 +20,9 @@ import {
   IconUserCircle,
 } from '@tabler/icons-react';
 import { Link, useRouterState } from '@tanstack/react-router';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { useAuth } from '../auth/AuthProvider.js';
+import { SetPinModal } from '../auth/SetPinModal.js';
 import { useConnectivity } from '../connectivity/ConnectivityProvider.js';
 import { useDevice } from '../device/DeviceProvider.js';
 import { useCurrentSession } from '../features/session/useSession.js';
@@ -32,6 +38,10 @@ const ICONS: Record<NavIcon, typeof IconCash> = {
   putaway: IconBuildingWarehouse,
   pick: IconTruckLoading,
   receive: IconPackageImport,
+  transfers: IconTruckDelivery,
+  adjust: IconAdjustments,
+  exceptions: IconAlertTriangle,
+  void: IconBan,
 };
 
 /**
@@ -47,6 +57,9 @@ export function StoreLayout({ children }: { children: ReactNode }) {
   const mode = device?.mode ?? 'handheld';
   const items = NAV.filter((n) => n.modes.includes(mode) && can(n.permission));
   const till = mode === 'till';
+  const [pinOpen, setPinOpen] = useState(false);
+  // A PIN can be set from a password session only (the API refuses it from a device-bound PIN session).
+  const canSetPin = !!me && !me.deviceId;
 
   const links = items.map((n) => {
     const Icon = ICONS[n.icon];
@@ -99,6 +112,11 @@ export function StoreLayout({ children }: { children: ReactNode }) {
               </Menu.Target>
               <Menu.Dropdown>
                 <Menu.Label>{me?.displayName}</Menu.Label>
+                {canSetPin && (
+                  <Menu.Item leftSection={<IconKey size={16} />} onClick={() => setPinOpen(true)}>
+                    {me?.pinSet ? 'Change my PIN' : 'Set my PIN'}
+                  </Menu.Item>
+                )}
                 <Menu.Item leftSection={<IconDeviceDesktopCog size={16} />} onClick={forget}>
                   Change device set-up
                 </Menu.Item>
@@ -124,6 +142,7 @@ export function StoreLayout({ children }: { children: ReactNode }) {
       <AppShell.Main>
         <main id="main">{children}</main>
       </AppShell.Main>
+      <SetPinModal opened={pinOpen} onClose={() => setPinOpen(false)} />
     </AppShell>
   );
 }

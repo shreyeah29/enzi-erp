@@ -230,6 +230,7 @@ export function invEndpoints(api: ApiClient) {
     transfer: (id: string) => api.get<TransferDetail>(`${base}/transfers/${id}`),
     transferAction: (id: string, action: 'approve' | 'cancel' | 'pick' | 'dispatch' | 'close') =>
       api.post<TransferDetail>(`${base}/transfers/${id}/${action}`, action === 'dispatch' ? {} : undefined),
+    createTransfer: (b: Body) => api.post<TransferDetail>(`${base}/transfers`, b),
     receiveTransfer: (id: string, scans: { skuId: string; qty: number }[]) =>
       api.post<TransferDetail>(`${base}/transfers/${id}/receive`, { scans }),
     resolveTransferVariance: (id: string, b: { reasonCode: string; note: string }) =>

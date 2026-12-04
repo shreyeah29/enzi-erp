@@ -83,6 +83,20 @@ export interface Sku extends Std {
   styleColourCode: string;
   primaryBarcode: string | null;
 }
+/** PIM skuInfo row (barcode lookup). */
+export interface SkuInfo {
+  id: string;
+  skuCode: string;
+  status: string;
+  styleId: string;
+  styleCode: string;
+  styleName: string;
+  colourCode: string;
+  colourName: string;
+  sizeCode: string;
+  barcode: string | null;
+}
+
 export interface StyleDetail extends StyleListItem {
   allowedActions: StyleAction[];
   colours: StyleColour[];

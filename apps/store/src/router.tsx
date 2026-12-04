@@ -15,6 +15,10 @@ import { useDevice } from './device/DeviceProvider.js';
 import { DeviceSetupPage } from './device/DeviceSetupPage.js';
 import { CountPage, PickPage, PutawayPage, ReceivePage } from './features/handheld/HandheldPages.js';
 import { PunchPage } from './features/hr/PunchPage.js';
+import { AdjustmentsPage } from './features/storeops/AdjustmentsPage.js';
+import { ExceptionsPage } from './features/storeops/ExceptionsPage.js';
+import { TransfersPage } from './features/storeops/TransfersPage.js';
+import { VoidsPage } from './features/voids/VoidsPage.js';
 import { ReturnsPage } from './features/returns/ReturnsPage.js';
 import { SellPage } from './features/sell/SellPage.js';
 import { SessionPage } from './features/session/SessionPage.js';
@@ -88,6 +92,10 @@ const routeTree = rootRoute.addChildren([
   page('/pick', PickPage),
   page('/count', CountPage),
   page('/punch', PunchPage),
+  page('/voids', VoidsPage),
+  page('/transfers', TransfersPage),
+  page('/adjustments', AdjustmentsPage),
+  page('/exceptions', ExceptionsPage),
 ]);
 
 export function createAppRouter(history?: RouterHistory) {

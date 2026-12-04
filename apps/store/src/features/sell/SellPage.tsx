@@ -98,7 +98,13 @@ function Cart({
 
   // A cart that was completed / abandoned elsewhere (or a different session's cart) is not reused.
   useEffect(() => {
-    if (sale && (sale.status === 'abandoned' || sale.status === 'voided' || sale.sessionId !== session.id))
+    if (
+      sale &&
+      (sale.status === 'abandoned' ||
+        sale.status === 'voided' ||
+        sale.sessionId !== session.id ||
+        (sale.status === 'cart' && sale.heldAt))
+    )
       setDoc(null);
   }, [sale, session.id, setDoc]);
 
@@ -113,6 +119,29 @@ function Cart({
     return api.pos.addLine(saleId, barcode);
   });
   const remove = useIdempotentAction((_k: string, lineId: string) => api.pos.removeLine(sale!.id, lineId));
+  const hold = useIdempotentAction((_k: string) => api.pos.holdSale(sale!.id));
+  const recall = useIdempotentAction((_k: string, saleId: string) => api.pos.recallSale(saleId));
+
+  const onHold = async () => {
+    try {
+      await hold.run();
+      setDoc(null);
+      setWarning(null);
+      void qc.invalidateQueries({ queryKey: ['pos', 'held', session.id] });
+    } catch {
+      // shown inline
+    }
+  };
+  const onRecall = async (saleId: string) => {
+    try {
+      const s = await recall.run(saleId);
+      qc.setQueryData(saleKey(s.id), s);
+      setDoc({ saleId: s.id });
+      void qc.invalidateQueries({ queryKey: ['pos', 'held', session.id] });
+    } catch {
+      // shown inline
+    }
+  };
 
   const onScan = async (code: string) => {
     try {
@@ -216,11 +245,24 @@ function Cart({
             <Text c="dimmed">Scan the first item to start a sale.</Text>
           )}
           <ActionError error={remove.error} />
+          <ActionError error={hold.error} />
           {sale && !liveTenders && sale.lines.length > 0 && (
-            <Button variant="subtle" color="gray" w="fit-content" onClick={() => setDoc(null)}>
-              Clear (start a new cart)
-            </Button>
+            <Group gap="xs">
+              <Button variant="light" w="fit-content" loading={hold.busy} onClick={() => void onHold()}>
+                Hold cart
+              </Button>
+              <Button variant="subtle" color="gray" w="fit-content" onClick={() => setDoc(null)}>
+                Clear (start a new cart)
+              </Button>
+            </Group>
           )}
+          <HeldCarts
+            sessionId={session.id}
+            canRecall={!sale || sale.status !== 'cart' || sale.lines.length === 0}
+            busy={recall.busy}
+            onRecall={(id) => void onRecall(id)}
+          />
+          <ActionError error={recall.error} />
         </Stack>
       </Grid.Col>
       <Grid.Col span={{ base: 12, md: 5 }}>
@@ -243,6 +285,52 @@ function Cart({
         {stockFor && <StockEnquiry skuId={stockFor} locationId={device.locationId} />}
       </Modal>
     </Grid>
+  );
+}
+
+/** Carts on hold in this session (§10.4 cart: hold and recall). Recall needs an empty current cart. */
+function HeldCarts({
+  sessionId,
+  canRecall,
+  busy,
+  onRecall,
+}: {
+  sessionId: string;
+  canRecall: boolean;
+  busy: boolean;
+  onRecall: (saleId: string) => void;
+}) {
+  const api = useApi();
+  const q = useQuery({ queryKey: ['pos', 'held', sessionId], queryFn: () => api.pos.heldSales(sessionId) });
+  const rows = q.data ?? [];
+  if (!rows.length) return null;
+  return (
+    <Stack gap="xs" aria-label="Held carts" role="region">
+      <Text fw={700}>Held carts</Text>
+      {!canRecall && (
+        <Text fz="sm" c="dimmed">
+          Hold or clear the current cart before recalling another.
+        </Text>
+      )}
+      {rows.map((h) => (
+        <Group key={h.id} justify="space-between" wrap="nowrap">
+          <Text fz="sm">
+            {h.saleNo} · {h.itemCount} item(s) · {rupees(h.grossAmount)}
+            {h.holdNote ? ` · ${h.holdNote}` : ''}
+          </Text>
+          <Button
+            size="xs"
+            variant="light"
+            disabled={!canRecall}
+            loading={busy}
+            aria-label={`Recall ${h.saleNo}`}
+            onClick={() => onRecall(h.id)}
+          >
+            Recall
+          </Button>
+        </Group>
+      ))}
+    </Stack>
   );
 }
 

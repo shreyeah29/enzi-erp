@@ -188,6 +188,22 @@ export const CompleteIn = z
 
 export const VoidIn = z.object({ reason: z.string().trim().min(3).max(500) }).strict();
 
+/** Hold (park) a cart to serve the next customer; recalled later in the same session. */
+export const HoldIn = z.object({ note: z.string().trim().max(80).optional() }).strict();
+
+/**
+ * The Store Manager decides a pending void on the till itself (§10.4 Admin "Approve void"): they pick themselves on
+ * the till and enter their own PIN; the till's device token must be the store's registered device.
+ */
+export const TillVoidDecisionIn = z
+  .object({
+    managerUserId: z.uuid(),
+    pin: z.string().regex(/^\d{6}$/),
+    decision: z.enum(['approve', 'reject']),
+    comment: z.string().trim().max(2000).optional(),
+  })
+  .strict();
+
 export const SendReceiptIn = z.object({ channel: z.enum(['whatsapp', 'email']) }).strict();
 
 export const LookupQuery = z

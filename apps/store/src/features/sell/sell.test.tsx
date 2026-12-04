@@ -239,3 +239,50 @@ describe('POS sell screen (UI-16)', () => {
     expect(a!.headers.get('Idempotency-Key')).not.toBe(b!.headers.get('Idempotency-Key'));
   });
 });
+
+describe('Hold and recall a cart', () => {
+  it('holds the current cart, starts a new one and recalls the held cart', async () => {
+    const user = userEvent.setup();
+    let held: object[] = [];
+    let current = saleView(WITH_LINE);
+    const { calls } = mockApi({
+      ...baseRoutes(),
+      'GET /store/pos/sales/:id': () => json(current),
+      'POST /store/pos/sales/:id/hold': () => {
+        held = [
+          {
+            id: SALE,
+            saleNo: 'S-000101',
+            heldAt: '2026-12-04T10:00:00Z',
+            holdNote: null,
+            grossAmount: '2499.00',
+            customerId: null,
+            heldByName: 'Asha Staff',
+            lineCount: 1,
+            itemCount: 1,
+          },
+        ];
+        return json((current = saleView({ ...WITH_LINE, heldAt: '2026-12-04T10:00:00Z' })));
+      },
+      [`GET /store/pos/sessions/${SES}/held-sales`]: () => json(held),
+      'POST /store/pos/sales/:id/recall': () => {
+        held = [];
+        return json((current = saleView(WITH_LINE)));
+      },
+    });
+    tenderedCart();
+    renderApp('/sell');
+    await screen.findByRole('table', { name: 'Cart lines' });
+    await user.click(screen.getByRole('button', { name: 'Hold cart' }));
+    expect(await screen.findByText('Scan the first item to start a sale.')).toBeTruthy();
+    const region = await screen.findByRole('region', { name: 'Held carts' });
+    expect(within(region).getByText(/S-000101 · 1 item/)).toBeTruthy();
+
+    await user.click(within(region).getByRole('button', { name: 'Recall S-000101' }));
+    await screen.findByRole('table', { name: 'Cart lines' });
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Held carts' })).toBeNull());
+    expect(
+      calls.filter((c) => c.method === 'POST' && c.path.startsWith('/store/')).map((c) => c.path),
+    ).toEqual([`/store/pos/sales/${SALE}/hold`, `/store/pos/sales/${SALE}/recall`]);
+  });
+});

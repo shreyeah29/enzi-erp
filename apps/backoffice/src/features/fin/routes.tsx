@@ -1,4 +1,5 @@
 import type { ModuleRoute } from '../../shell/module-route.js';
+import { SupplierInvoiceCreatePage } from './ApCreatePage.js';
 import { SupplierInvoiceDetailPage, SupplierInvoicesPage } from './ApPages.js';
 import { AccountsPage, JournalDetailPage, JournalsPage } from './LedgerPages.js';
 import { PaymentRunDetailPage, PaymentRunsPage } from './PaymentRunPages.js';
@@ -16,6 +17,11 @@ export const routes: ModuleRoute[] = [
   { path: '/finance/journals', component: JournalsPage, permission: 'fin.gl.view' },
   { path: '/finance/journals/$id', component: JournalDetailPage, permission: 'fin.gl.view' },
   { path: '/finance/supplier-invoices', component: SupplierInvoicesPage, permission: 'fin.ap.view' },
+  {
+    path: '/finance/supplier-invoices/new',
+    component: SupplierInvoiceCreatePage,
+    permission: 'fin.ap.create',
+  },
   { path: '/finance/supplier-invoices/$id', component: SupplierInvoiceDetailPage, permission: 'fin.ap.view' },
   { path: '/finance/payment-runs', component: PaymentRunsPage, permission: 'fin.ap.view' },
   { path: '/finance/payment-runs/$id', component: PaymentRunDetailPage, permission: 'fin.ap.view' },

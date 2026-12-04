@@ -1,11 +1,11 @@
-import { Body, Controller, Get, HttpCode, Inject, Post } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Inject, Post } from '@nestjs/common';
 import { z } from 'zod';
 import { RequestContext } from '../context/request-context.js';
 import { Db } from '../db/db.js';
 import { AppError } from '../errors/app-error.js';
 import { parse } from '../http/validation.js';
 import { AccessService } from './access.service.js';
-import { AuthService } from './auth.service.js';
+import { AuthService, DEVICE_TOKEN_HEADER } from './auth.service.js';
 import { AllowMfaPending, Public } from './permissions.decorator.js';
 
 const Login = z.object({
@@ -18,6 +18,13 @@ const Login = z.object({
 });
 const Refresh = z.object({ refreshToken: z.string().min(20) });
 const MfaCode = z.object({ code: z.string().regex(/^\d{6}$/) });
+const Pin = z.string().regex(/^\d{6}$/, 'PIN must be 6 digits');
+/** Staff PIN sign-in on a registered device: the staff member picked on the till (userId) or their email. */
+const PinLogin = z.union([
+  z.object({ userId: z.uuid(), pin: Pin }).strict(),
+  z.object({ email: z.email(), pin: Pin }).strict(),
+]);
+const SetPin = z.object({ currentPassword: z.string().min(1), pin: Pin });
 
 @Controller('auth')
 export class AuthController {
@@ -38,8 +45,34 @@ export class AuthController {
   @Public()
   @Post('refresh')
   @HttpCode(200)
-  refresh(@Body() body: unknown) {
-    return this.auth.refresh(parse(Refresh, body).refreshToken);
+  refresh(@Body() body: unknown, @Headers(DEVICE_TOKEN_HEADER) device?: string) {
+    return this.auth.refresh(parse(Refresh, body).refreshToken, device);
+  }
+
+  /** Staff PIN login (spec §7.7, §13.2): needs `X-Device-Token` of a registered, non-revoked store device. */
+  @Public()
+  @Post('pin-login')
+  @HttpCode(200)
+  pinLogin(@Body() body: unknown, @Headers(DEVICE_TOKEN_HEADER) device?: string) {
+    const b = parse(PinLogin, body);
+    return this.auth.pinLogin(device, 'userId' in b ? { userId: b.userId } : { email: b.email }, b.pin);
+  }
+
+  /** The staff picker on the till: who can sign in with a PIN on this device. */
+  @Public()
+  @Get('pin-login/staff')
+  pinStaff(@Headers(DEVICE_TOKEN_HEADER) device?: string) {
+    return this.auth.pinStaff(device);
+  }
+
+  /** Set or change my own PIN (password session only, with the current password). */
+  @Post('pin')
+  @HttpCode(204)
+  async setPin(@Body() body: unknown) {
+    const a = RequestContext.actor();
+    if (a.type !== 'user') throw AppError.unauthorized();
+    const b = parse(SetPin, body);
+    await this.auth.setOwnPin(a.id, b.currentPassword, b.pin);
   }
 
   @Public()
@@ -56,7 +89,8 @@ export class AuthController {
     if (actor.type !== 'user') throw AppError.unauthorized();
     const user = await this.db.one(
       `SELECT id, email, display_name AS "displayName", user_type AS "userType", mfa_required AS "mfaRequired",
-              mfa_enrolled AS "mfaEnrolled" FROM iam."user" WHERE id = $1`,
+              mfa_enrolled AS "mfaEnrolled", pin_hash IS NOT NULL AS "pinSet", pin_locked_at IS NOT NULL AS "pinLocked"
+       FROM iam."user" WHERE id = $1`,
       [actor.id],
     );
     const roles = await this.db.query(
@@ -68,7 +102,12 @@ export class AuthController {
        WHERE ra.user_id = $1 ORDER BY r.code`,
       [actor.id],
     );
-    return { ...user, roles, permissions: await this.access.permissionCodes(actor.id) };
+    return {
+      ...user,
+      roles,
+      permissions: await this.access.permissionCodes(actor.id),
+      deviceId: RequestContext.current().deviceId ?? null,
+    };
   }
 
   @AllowMfaPending()

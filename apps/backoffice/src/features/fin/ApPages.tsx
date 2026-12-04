@@ -41,6 +41,7 @@ export function MatchBadge({ status }: { status: SupplierInvoice['matchStatus'] 
 /** Supplier invoices (AP): 3-way match status, hold, open amount. */
 export function SupplierInvoicesPage() {
   const fin = useFinApi();
+  const { can } = useAuth();
   const navigate = useNavigate();
   const { legalEntityId, select } = useEntityFilter();
   const [status, setStatus] = useState<string | null>(null);
@@ -102,6 +103,13 @@ export function SupplierInvoicesPage() {
   return (
     <ListPage
       title="Supplier invoices"
+      actions={
+        can('fin.ap.create') && (
+          <Button size="xs" onClick={() => void navigate({ to: '/finance/supplier-invoices/new' })}>
+            New supplier invoice
+          </Button>
+        )
+      }
       description="Accounts payable invoices with their 3-way match status."
       label="Supplier invoices"
       rows={legalEntityId ? q.data : []}

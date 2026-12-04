@@ -136,16 +136,15 @@ export class UsersService implements OnModuleInit {
     });
   }
 
+  /** IT admin sets or resets a staff PIN; this also clears a PIN lockout (spec §13.2). */
   async setPin(id: string, pin: string) {
-    if (!/^\d{6}$/.test(pin)) throw AppError.badRequest('PIN_INVALID', 'PIN must be 6 digits');
-    const pinHash = await this.auth.hashPassword(pin);
     await this.db.tx(async () => {
-      await updateRow(this.db, 'iam."user"', id, { pinHash });
+      await this.auth.storePin(id, pin);
       await this.audit.record({
         action: 'update',
         subjectType: 'iam.user',
         subjectId: id,
-        after: { pin: 'set' },
+        after: { pin: 'reset_by_admin' },
       });
     });
     return { id };
@@ -321,6 +320,11 @@ export class UsersService implements OnModuleInit {
   async revokeDevice(id: string) {
     return this.db.tx(async () => {
       const row = await updateRow(this.db, 'iam.device', id, { status: 'revoked' });
+      // PIN sessions bound to the device end with it (spec §13.2).
+      await this.db.query(
+        `UPDATE iam.refresh_token SET revoked_at = now() WHERE device_id = $1 AND revoked_at IS NULL`,
+        [id],
+      );
       await this.audit.record({
         action: 'state_change',
         subjectType: 'iam.device',

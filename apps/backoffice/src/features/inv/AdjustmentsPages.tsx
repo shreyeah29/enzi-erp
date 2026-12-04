@@ -28,6 +28,7 @@ const ADJ_STATUSES = ['requested', 'approved', 'posted', 'rejected'];
 
 export function AdjustmentsPage() {
   const inv = useInvApi();
+  const { can } = useAuth();
   const navigate = useNavigate();
   const loc = useLocationLabel();
   const [status, setStatus] = useState<string | null>(null);
@@ -54,6 +55,13 @@ export function AdjustmentsPage() {
   return (
     <ListPage
       title="Stock adjustments"
+      actions={
+        can('inv.adjustment.request') && (
+          <Button size="xs" onClick={() => void navigate({ to: '/inventory/adjustments/new' })}>
+            Request adjustment
+          </Button>
+        )
+      }
       description="Adjustment requests from stores and the warehouse; HO approval posts them (spec §6.12)."
       label="Adjustments"
       rows={q.data}

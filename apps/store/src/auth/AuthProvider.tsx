@@ -11,6 +11,8 @@ export interface AuthState {
   /** Why the user was sent back to the sign-in page, if not by their own choice. */
   notice: string | null;
   login(email: string, password: string, totp?: string): Promise<void>;
+  /** Staff PIN sign-in on this registered device (spec §7.7); the session is bound to the device. */
+  pinLogin(userId: string, pin: string): Promise<void>;
   completeMfaEnrolment(code: string): Promise<void>;
   logout(): Promise<void>;
   /** True when the user holds the permission in any scope (the API enforces scope per record). */
@@ -101,6 +103,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [api, accept],
   );
 
+  const pinLogin = useCallback(
+    async (userId: string, pin: string) => {
+      const pair = await api.auth.pinLogin(userId, pin);
+      await accept(pair);
+    },
+    [api, accept],
+  );
+
   const completeMfaEnrolment = useCallback(
     async (code: string) => {
       const pair = await api.auth.mfaConfirm(code);
@@ -127,8 +137,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo<AuthState>(
-    () => ({ status, me, notice, login, completeMfaEnrolment, logout, can }),
-    [status, me, notice, login, completeMfaEnrolment, logout, can],
+    () => ({ status, me, notice, login, pinLogin, completeMfaEnrolment, logout, can }),
+    [status, me, notice, login, pinLogin, completeMfaEnrolment, logout, can],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

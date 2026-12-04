@@ -6,10 +6,23 @@ import type { DeviceMode } from '../device/deviceStore.js';
  * - Handheld: Receive · Put away · Pick · Count · Find stock · Punch.
  * Each item needs the permission its API requires; items the user cannot use are hidden (spec §12.1). Sell, Returns
  * and Session need a register, so they show on the till only.
- * Not built (no store API yet): Transfers receipt through INV, adjustment requests, store exceptions list.
+ * Store ops (§10.4): incoming transfer receipt by scan (INV, AC-31), adjustment requests (approved at HO, AC-24),
+ * the store exceptions list (CTL, read only) and the Store Manager's void decision on the till.
  */
 export type NavIcon =
-  'sell' | 'returns' | 'stock' | 'session' | 'count' | 'punch' | 'putaway' | 'pick' | 'receive';
+  | 'sell'
+  | 'returns'
+  | 'stock'
+  | 'session'
+  | 'count'
+  | 'punch'
+  | 'putaway'
+  | 'pick'
+  | 'receive'
+  | 'transfers'
+  | 'adjust'
+  | 'exceptions'
+  | 'void';
 
 export interface NavItem {
   to: string;
@@ -44,6 +57,28 @@ export const NAV: NavItem[] = [
     permission: 'inv.stock.group_enquiry',
     icon: 'stock',
     modes: ['till', 'handheld'],
+  },
+  { to: '/voids', label: 'Voids', permission: 'pos.sale.void', icon: 'void', modes: ['till'] },
+  {
+    to: '/transfers',
+    label: 'Transfers',
+    permission: 'inv.transfer.receive',
+    icon: 'transfers',
+    modes: ['till', 'handheld'],
+  },
+  {
+    to: '/adjustments',
+    label: 'Adjust',
+    permission: 'inv.adjustment.request',
+    icon: 'adjust',
+    modes: ['till', 'handheld'],
+  },
+  {
+    to: '/exceptions',
+    label: 'Exceptions',
+    permission: 'ctl.exception.view',
+    icon: 'exceptions',
+    modes: ['till'],
   },
   { to: '/session', label: 'Session', permission: 'pos.session.view', icon: 'session', modes: ['till'] },
   { to: '/punch', label: 'Punch', permission: 'hr.self.use', icon: 'punch', modes: ['till', 'handheld'] },

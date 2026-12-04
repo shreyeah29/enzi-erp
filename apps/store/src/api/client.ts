@@ -81,8 +81,9 @@ export interface ApiClientOptions {
   /** Delay before automatic retry n is `retryDelayMs * n` (default 800 ms). */
   retryDelayMs?: number;
   /**
-   * The till's device token (spec §10.2, POS `X-Device-Token`). Sent on every `/store/*` request when the device is
-   * enrolled; the API checks it on session open and sale / return completion.
+   * The device token (spec §7.7, §10.2, `X-Device-Token`). Sent on every request when the device is enrolled: the API
+   * checks it on session open and sale / return completion, and a staff PIN session is bound to the device, so every
+   * call of that session (including `/auth/refresh` and `/auth/me`) must carry it.
    */
   deviceToken?: () => string | null;
 }
@@ -98,13 +99,13 @@ export function newIdempotencyKey(): string {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const NO_REFRESH_PATHS = ['/auth/login', '/auth/refresh', '/auth/logout'];
+const NO_REFRESH_PATHS = ['/auth/login', '/auth/pin-login', '/auth/refresh', '/auth/logout'];
 
 /**
  * Typed API client (copied from ENZI Field, spec §7.5): bearer token, single-flight refresh on 401, problem+json
  * parsing, If-Match, Idempotency-Key on POSTs and automatic retries of idempotent requests when the network drops
  * (the same key is reused, so the API applies the action once). Store additions: the `X-Device-Token` header on
- * `/store/*` calls, and a generated Idempotency-Key for any `/store/*` POST that was not given one (the API requires
+ * every call (PIN sessions are device-bound), and a generated Idempotency-Key for any `/store/*` POST that was not given one (the API requires
  * a key there; actions that the user may retry pass their own key so the retry reuses it).
  * All paths are relative to `/api/v1`.
  */
@@ -224,7 +225,7 @@ export class ApiClient {
     if (o.idempotencyKey) headers['Idempotency-Key'] = o.idempotencyKey;
     const token = auth ? this.tokens.getAccessToken() : null;
     if (token) headers.Authorization = `Bearer ${token}`;
-    const device = path.startsWith('/store/') ? this.opts.deviceToken?.() : null;
+    const device = this.opts.deviceToken?.() ?? null;
     if (device) headers['X-Device-Token'] = device;
     Object.assign(headers, o.headers);
     const init: RequestInit = { method, headers };

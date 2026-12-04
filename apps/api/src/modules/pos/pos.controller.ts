@@ -168,6 +168,34 @@ export class PosStoreController {
   void(@Param('id', ParseUUIDPipe) id: Id, @Body() b: unknown) {
     return this.sales.requestVoid(id, parse(S.VoidIn, b));
   }
+  /** The Store Manager approves or rejects the void on the till with their PIN (§10.4 Admin). */
+  @Post('sales/:id/void/decision')
+  @HttpCode(200)
+  @RequirePermission('pos.sale.view')
+  voidDecision(
+    @Param('id', ParseUUIDPipe) id: Id,
+    @Body() b: unknown,
+    @Headers(DEVICE_HEADER) token?: string,
+  ) {
+    return this.sales.decideVoidOnTill(id, parse(S.TillVoidDecisionIn, b), token);
+  }
+  @Post('sales/:id/hold')
+  @HttpCode(200)
+  @RequirePermission('pos.sale.create')
+  hold(@Param('id', ParseUUIDPipe) id: Id, @Body() b: unknown) {
+    return this.sales.hold(id, parse(S.HoldIn, b ?? {}));
+  }
+  @Post('sales/:id/recall')
+  @HttpCode(200)
+  @RequirePermission('pos.sale.create')
+  recall(@Param('id', ParseUUIDPipe) id: Id) {
+    return this.sales.recall(id);
+  }
+  @Get('sessions/:id/held-sales') @RequirePermission('pos.sale.view') heldSales(
+    @Param('id', ParseUUIDPipe) id: Id,
+  ) {
+    return this.sales.held(id);
+  }
   @Get('sales/:id/receipt') @RequirePermission('pos.sale.view') receipt(@Param('id', ParseUUIDPipe) id: Id) {
     return this.sales.getReceipt(id);
   }

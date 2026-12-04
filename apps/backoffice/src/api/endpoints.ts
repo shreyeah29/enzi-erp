@@ -114,6 +114,8 @@ export function endpoints(api: ApiClient) {
       colours: () => api.get<M.Colour[]>('/admin/pim/colours'),
       styles: (q: Query = {}) => api.get<M.StyleListItem[]>('/admin/pim/styles', { query: q }),
       style: (id: string) => api.get<M.StyleDetail>(`/admin/pim/styles/${id}`),
+      /** SKU by barcode (PIM `GET /admin/pim/barcodes/{value}`): sku code, style, colour, size. */
+      skuByBarcode: (value: string) => api.get<M.SkuInfo>(`/admin/pim/barcodes/${encodeURIComponent(value)}`),
       createStyle: (b: Body) => api.post<M.StyleListItem>('/admin/pim/styles', b),
       addStyleColour: (id: string, b: Body) => api.post<unknown>(`/admin/pim/styles/${id}/colours`, b),
       styleAction: (id: string, action: M.StyleAction) =>

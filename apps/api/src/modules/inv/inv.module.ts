@@ -5,6 +5,7 @@ import { FinModule, GstComplianceService } from '../fin/index.js';
 import { PimModule } from '../pim/index.js';
 import { AdjustmentService } from './adjustment.service.js';
 import { CountService } from './count.service.js';
+import { InvStoreController } from './inv-store.controller.js';
 import { InvController } from './inv.controller.js';
 import { StockService } from './stock.service.js';
 import { TransferService } from './transfer.service.js';
@@ -15,7 +16,7 @@ import { TransferService } from './transfer.service.js';
  */
 @Module({
   imports: [PimModule, CtlModule, FinModule],
-  controllers: [InvController],
+  controllers: [InvController, InvStoreController],
   providers: [StockService, TransferService, CountService, AdjustmentService],
   exports: [StockService, TransferService, CountService],
 })

@@ -13,7 +13,9 @@ import {
 import { type FormEvent, useState } from 'react';
 import { isApiError } from '../api/client.js';
 import { describeError } from '../components/notify.js';
+import { useDevice } from '../device/DeviceProvider.js';
 import { useAuth } from './AuthProvider.js';
+import { PinLoginPage } from './PinLoginPage.js';
 
 const MESSAGES: Record<string, string> = {
   INVALID_CREDENTIALS: 'The email or password is not correct.',
@@ -23,11 +25,19 @@ const MESSAGES: Record<string, string> = {
 };
 
 /**
- * Staff sign-in: email and password, then a TOTP step when the API answers MFA_REQUIRED. The spec (§10.4) asks for a
- * staff PIN login on the till; the API has no PIN credential yet (only `/auth/login`), so the till uses the same
- * account sign-in [ASM Store PIN login pending an API PIN credential].
+ * Sign-in (spec §7.7, §10.4 Shell, §13.2). On an enrolled till (it holds a device token) staff sign in with their
+ * 6-digit PIN, which works only on a registered device in a store their role covers. Email and password (then TOTP
+ * when the API answers MFA_REQUIRED) stay for device set-up, a first sign-in before a PIN is set, and handhelds
+ * without a device token.
  */
 export function LoginPage() {
+  const { device } = useDevice();
+  const [usePassword, setUsePassword] = useState(false);
+  if (device?.deviceToken && !usePassword) return <PinLoginPage onUsePassword={() => setUsePassword(true)} />;
+  return <PasswordLoginPage {...(device?.deviceToken ? { onUsePin: () => setUsePassword(false) } : {})} />;
+}
+
+function PasswordLoginPage({ onUsePin }: { onUsePin?: () => void }) {
   const { login, notice } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -123,6 +133,11 @@ export function LoginPage() {
             <Button type="submit" loading={busy} disabled={!email || !password}>
               {step === 'password' ? 'Sign in' : 'Verify'}
             </Button>
+            {step === 'password' && onUsePin && (
+              <Anchor component="button" type="button" fz="sm" onClick={onUsePin}>
+                Sign in with your PIN
+              </Anchor>
+            )}
             {step === 'totp' && (
               <Anchor
                 component="button"

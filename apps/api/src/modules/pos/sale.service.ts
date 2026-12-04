@@ -7,6 +7,7 @@ import { Db } from '../../platform/db/db.js';
 import { insertRow, lockRow, toApi, toApiAll, updateRow } from '../../platform/db/sql.js';
 import { AppError } from '../../platform/errors/app-error.js';
 import { AccessService, scopeSql } from '../../platform/iam/access.service.js';
+import { AuthService } from '../../platform/iam/auth.service.js';
 import { MessagingService } from '../../platform/msg/messaging.service.js';
 import { NumberingService } from '../../platform/numbering/numbering.service.js';
 import { type LocationInfo, OrgService } from '../../platform/org/org.service.js';
@@ -60,6 +61,7 @@ export interface SaleRow {
   status: SaleStatus;
   completed_at: Date | null;
   void_approval_id: string | null;
+  held_at: Date | null;
   receipt_channel: string | null;
   reprint_count: number;
   row_version: number;
@@ -135,6 +137,7 @@ export class SaleService {
     @Inject(CustomerService) private readonly customers: CustomerService,
     @Inject(LoyaltyService) private readonly loyalty: LoyaltyService,
     @Inject(STORE_CREDIT_PORT) private readonly storeCredit: StoreCreditPort,
+    @Inject(AuthService) private readonly auth: AuthService,
   ) {}
 
   // ---------- loading and guards ----------
@@ -172,6 +175,8 @@ export class SaleService {
   private async assertEditable(sale: SaleRow, opts: { lines?: boolean } = {}) {
     if (sale.status !== 'cart')
       throw AppError.rule('POS_SALE_NOT_CART', `Sale ${sale.sale_no} is ${sale.status}`);
+    if (sale.held_at)
+      throw AppError.rule('POS_SALE_HELD', `Sale ${sale.sale_no} is on hold: recall it first`);
     await this.openSession(sale.session_id);
     if (opts.lines) {
       const card = await this.db.one(
@@ -677,6 +682,8 @@ export class SaleService {
         await this.access.assert('pos.return.create', { locationId: sale.location_id });
       if (sale.status !== 'cart')
         throw AppError.rule('POS_SALE_NOT_CART', `Sale ${sale.sale_no} is ${sale.status}`);
+      if (sale.held_at)
+        throw AppError.rule('POS_SALE_HELD', `Sale ${sale.sale_no} is on hold: recall it first`);
       const session = await this.sessions.lock(sale.session_id);
       if (session.status !== 'open')
         throw AppError.rule('POS_SESSION_NOT_OPEN', `Session ${session.session_no} is ${session.status}`);
@@ -996,6 +1003,108 @@ export class SaleService {
       });
       return { ...(await this.view(saleId)), approvalRequestId: req.id };
     });
+  }
+
+  /**
+   * The Store Manager decides a pending void on the till (§10.4 "Approve void"): their PIN is checked on this
+   * registered device (same lockout as PIN sign-in), the device must belong to the sale's store, and the decision then
+   * goes through the approval engine as the manager, so the STORE_MANAGER role, scope and maker-checker rules apply.
+   */
+  async decideVoidOnTill(
+    saleId: string,
+    v: z.infer<typeof S.TillVoidDecisionIn>,
+    deviceToken: string | string[] | undefined,
+  ) {
+    const sale = await this.load(saleId, 'pos.sale.view');
+    if (!sale.void_approval_id)
+      throw AppError.rule('POS_VOID_NOT_REQUESTED', `No void is requested on sale ${sale.sale_no}`);
+    // A wrong manager PIN is not a failure of the cashier's own session: answer 403 (not 401) so the till does not
+    // refresh its token and resend the same PIN.
+    const manager = await this.auth
+      .verifyPin(deviceToken, { userId: v.managerUserId }, v.pin)
+      .catch((e: unknown) => {
+        if (e instanceof AppError && e.status === 401) throw AppError.forbidden(e.code, e.message);
+        throw e;
+      });
+    if (manager.device.locationId !== sale.location_id)
+      throw AppError.forbidden('POS_DEVICE_WRONG_STORE', 'This device belongs to another store');
+    const ctx = RequestContext.current();
+    const decided = await RequestContext.run(
+      {
+        ...ctx,
+        cache: new Map(),
+        deviceId: manager.device.id,
+        actor: { type: 'user', id: manager.userId, email: manager.email, mfa: true },
+      },
+      () => this.approvals.decide(sale.void_approval_id!, v.decision, v.comment ?? null, 'web'),
+    );
+    return { ...(await this.view(saleId)), approvalStatus: decided.status };
+  }
+
+  // ---------- hold and recall (§10.4 cart) ----------
+
+  /** Park a cart (no live tender on it) so the till can serve the next customer. */
+  async hold(saleId: string, v: z.infer<typeof S.HoldIn>) {
+    return this.db.tx(async () => {
+      const sale = await this.load(saleId, 'pos.sale.create', true);
+      await this.assertEditable(sale);
+      if (sale.sale_type !== 'sale')
+        throw AppError.rule(
+          'POS_HOLD_NOT_ALLOWED',
+          'Only a sale cart can be held; finish or clear the return',
+        );
+      if ((await this.payments(saleId)).some(LIVE))
+        throw AppError.rule(
+          'POS_HOLD_HAS_PAYMENTS',
+          'The cart has a payment: complete the sale or void the payment before holding it',
+        );
+      await updateRow(this.db, 'pos.sale', saleId, {
+        heldAt: new Date(),
+        heldBy: RequestContext.userId(),
+        holdNote: v.note ?? null,
+      });
+      await this.audit.record({
+        action: 'update',
+        subjectType: 'pos.sale',
+        subjectId: saleId,
+        after: { held: true, note: v.note ?? null },
+      });
+      return this.view(saleId);
+    });
+  }
+
+  /** Bring a held cart back to the till; it must still be in an open session. */
+  async recall(saleId: string) {
+    return this.db.tx(async () => {
+      const sale = await this.load(saleId, 'pos.sale.create', true);
+      if (sale.status !== 'cart' || !sale.held_at)
+        throw AppError.rule('POS_SALE_NOT_HELD', `Sale ${sale.sale_no} is not on hold`);
+      await this.openSession(sale.session_id);
+      await updateRow(this.db, 'pos.sale', saleId, { heldAt: null, heldBy: null, holdNote: null });
+      await this.audit.record({
+        action: 'update',
+        subjectType: 'pos.sale',
+        subjectId: saleId,
+        after: { held: false },
+      });
+      return this.view(saleId);
+    });
+  }
+
+  /** Carts on hold in a session, newest first. */
+  async held(sessionId: string) {
+    const session = await this.sessions.row(sessionId);
+    await this.access.assert('pos.sale.view', { locationId: session.location_id });
+    const rows = await this.db.query(
+      `SELECT s.id, s.sale_no, s.held_at, s.hold_note, s.gross_amount, s.customer_id, u.display_name AS held_by_name,
+              (SELECT count(*)::int FROM pos.sale_line l WHERE l.sale_id = s.id) AS line_count,
+              (SELECT coalesce(sum(l.qty), 0)::int FROM pos.sale_line l WHERE l.sale_id = s.id) AS item_count
+       FROM pos.sale s LEFT JOIN iam."user" u ON u.id = s.held_by
+       WHERE s.session_id = $1 AND s.status = 'cart' AND s.held_at IS NOT NULL
+       ORDER BY s.held_at DESC`,
+      [sessionId],
+    );
+    return toApiAll(rows);
   }
 
   /** Approval handler: reverse every effect (stock, points, store credit, tenders) and cancel the invoice. */
