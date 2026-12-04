@@ -1,16 +1,7 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { renderWithProviders } from '../../test/utils.js';
 import { SystemStatus } from './SystemStatus.js';
-
-const renderWithClient = () =>
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <SystemStatus />
-    </QueryClientProvider>,
-  );
-
-afterEach(() => vi.unstubAllGlobals());
 
 describe('SystemStatus', () => {
   it('shows API and database health', async () => {
@@ -23,14 +14,14 @@ describe('SystemStatus', () => {
         checks: { database: { status: 'up', latencyMs: 1, schemaVersion: '0001' } },
       }),
     );
-    renderWithClient();
+    renderWithProviders(<SystemStatus />);
     expect(await screen.findByText('Healthy (v1.2.3)')).toBeTruthy();
     expect(screen.getByText('Up, schema 0001')).toBeTruthy();
   });
 
   it('shows an alert when the response breaks the contract', async () => {
     vi.stubGlobal('fetch', async () => Response.json({ hello: 'world' }));
-    renderWithClient();
+    renderWithProviders(<SystemStatus />);
     expect(await screen.findByRole('alert')).toBeTruthy();
   });
 });
