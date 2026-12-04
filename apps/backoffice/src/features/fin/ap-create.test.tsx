@@ -60,7 +60,7 @@ describe('FIN supplier invoice creation', () => {
       ...BASE,
       'POST /admin/supplier-invoices': () =>
         json({ ...std, id: 'inv9', supplierInvoiceNo: 'TK/1201', hold: false, lines: [] }, 201),
-      'GET /admin/supplier-invoices/:id': () => json({}, 200),
+      'GET /admin/supplier-invoices/:id': () => new Promise<Response>(() => {}), // the test only checks the navigation
     });
     renderApp('/finance/supplier-invoices', { signedIn: true });
     await user.click(await screen.findByRole('button', { name: 'New supplier invoice' }));

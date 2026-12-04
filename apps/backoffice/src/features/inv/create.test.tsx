@@ -55,7 +55,7 @@ describe('INV transfer creation', () => {
         'GET /admin/pim/barcodes/:value': SKU,
         'POST /admin/inv/transfers': () =>
           json({ ...std, id: 't9', transferNo: 'TRF-000009', lines: [] }, 201),
-        'GET /admin/inv/transfers/:id': () => json({}, 200),
+        'GET /admin/inv/transfers/:id': () => new Promise<Response>(() => {}), // the test only checks the navigation
       },
     );
     renderApp('/inventory/transfers', { signedIn: true });
@@ -125,7 +125,7 @@ describe('INV adjustment request', () => {
         'GET /admin/pim/barcodes/:value': SKU,
         'POST /admin/inv/adjustments': () =>
           json({ ...std, id: 'a9', adjustmentNo: 'ADJ-000009', lines: [], allowedActions: [] }, 201),
-        'GET /admin/inv/adjustments/:id': () => json({}, 200),
+        'GET /admin/inv/adjustments/:id': () => new Promise<Response>(() => {}), // the test only checks the navigation
       },
     );
     renderApp('/inventory/adjustments', { signedIn: true });
