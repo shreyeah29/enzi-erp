@@ -1,0 +1,36 @@
+{
+  "name": "@enzi/store",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ENZI Store PWA for the till and the store handheld: sell, returns, sessions, stock enquiry, WMS handheld, punch (spec §10, §12.4)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@enzi/contracts": "workspace:^",
+    "@mantine/core": "^9",
+    "@mantine/hooks": "^9",
+    "@mantine/notifications": "^9",
+    "@tabler/icons-react": "^3",
+    "@tanstack/react-query": "^5.108.4",
+    "@tanstack/react-router": "^1",
+    "react": "^19",
+    "react-dom": "^19",
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.14",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^31.0.1",
+    "vite": "^8.4.1",
+    "vitest": "^4"
+  }
+}

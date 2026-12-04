@@ -21,6 +21,8 @@
     "dev:backoffice": "pnpm --filter @enzi/backoffice dev",
     "dev:field": "pnpm --filter @enzi/field dev",
     "build:field": "pnpm --filter @enzi/field build",
+    "dev:store": "pnpm --filter @enzi/store dev",
+    "build:store": "pnpm --filter @enzi/store build",
     "dev:storefront": "pnpm --filter @enzi/storefront dev",
     "build:storefront": "pnpm --filter @enzi/storefront build",
     "build:packages": "pnpm -r --filter \"./packages/*\" run build"

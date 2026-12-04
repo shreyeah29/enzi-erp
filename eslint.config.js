@@ -32,6 +32,8 @@ export default tseslint.config(
   { files: ['apps/field/**/*.{ts,tsx}'], languageOptions: { globals: { ...globals.browser } } },
   { files: ['apps/storefront/**/*.{ts,tsx}'], languageOptions: { globals: { ...globals.browser } } },
   { files: ['apps/field/public/sw.js'], languageOptions: { globals: { ...globals.serviceworker } } },
+  { files: ['apps/store/**/*.{ts,tsx}'], languageOptions: { globals: { ...globals.browser } } },
+  { files: ['apps/store/public/sw.js'], languageOptions: { globals: { ...globals.serviceworker } } },
   // Process entry points and CLI tools may print to stdout.
   { files: ['apps/api/src/main.ts', 'tools/**/*.mjs'], rules: { 'no-console': 'off' } },
   // Nest resolves constructor injections from emitted metadata, so those imports must stay value imports.
