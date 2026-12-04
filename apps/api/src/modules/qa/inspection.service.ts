@@ -399,6 +399,34 @@ export class InspectionService {
     });
   }
 
+  /**
+   * ENZI Field measurement grid (spec §4.5(b)): the points of measure, spec values and tolerances for every
+   * finished-goods size line of the inspection, from the PO line's released tech-pack version (DEV, AC-12).
+   * Lines without a style and size (materials) are left out.
+   */
+  async measurementSpec(id: string) {
+    const row = await this.load(id);
+    const lines = [];
+    for (const lot of await this.lots(row.id)) {
+      if (!lot.style_id || !lot.size_id) continue;
+      const t = await this.dev.measurementTolerances(
+        lot.style_id,
+        lot.size_id,
+        lot.tech_pack_id ?? undefined,
+      );
+      lines.push({
+        poLineId: lot.po_line_id,
+        skuId: lot.sku_id,
+        styleId: t.styleId,
+        sizeId: t.sizeId,
+        techPackId: t.techPackId,
+        techPackVersionNo: t.versionNo,
+        points: t.points,
+      });
+    }
+    return { inspectionId: row.id, lines };
+  }
+
   private async lots(inspectionId: string): Promise<LotRow[]> {
     return this.db.query<LotRow>(`SELECT * FROM qa.inspection_lot WHERE inspection_id = $1`, [inspectionId]);
   }

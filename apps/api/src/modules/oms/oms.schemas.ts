@@ -109,3 +109,16 @@ export const ShippingRuleIn = z.object({
   orderValueBelow: z.string().regex(/^\d+(\.\d{1,4})?$/),
   charge: z.string().regex(/^\d+(\.\d{1,4})?$/),
 });
+/** `PUT /commerce/me/consents`: the customer's own consent choices (CRM consent model, spec §5 `crm.consent`). */
+export const MyConsentsIn = z.object({
+  consents: z
+    .array(
+      z.object({
+        channel: z.enum(['whatsapp', 'email', 'sms']),
+        purpose: z.enum(['transactional', 'marketing']),
+        granted: z.boolean(),
+      }),
+    )
+    .min(1),
+  consentTextVersion: z.string().min(1).max(40).default('v1'),
+});

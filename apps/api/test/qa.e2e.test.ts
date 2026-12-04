@@ -513,3 +513,38 @@ describe('AC-14 shipment cannot exceed the quantity released by a passed final i
     expect(Array.isArray(rate.body)).toBe(true);
   });
 });
+
+describe('Field measurement grid', () => {
+  it('AC-12 returns the points of measure and tolerances of the inspection lines (released tech pack, per size)', async () => {
+    const po = await issuedPo(h, q, ['100', '200', '100']);
+    const insp = await fieldInspection(q.insp, 'inline', [
+      { poLineId: po.line.M, lotQty: 200 },
+      { poLineId: po.line.L, lotQty: 100 },
+    ]);
+    const r = await h
+      .http()
+      .get(`${FIELD}/inspections/${insp.id}/measurement-spec`)
+      .set(q.insp.auth)
+      .expect(200);
+    const lines = r.body.lines as {
+      poLineId: string;
+      techPackId: string;
+      points: Record<string, string>[];
+    }[];
+    expect(lines).toHaveLength(2);
+    const m = lines.find((l) => l.poLineId === po.line.M)!;
+    const l = lines.find((x) => x.poLineId === po.line.L)!;
+    expect(m.techPackId).toBeTruthy();
+    expect(m.points.map((p) => p.pomCode)).toEqual(['WAIST_W', 'INSEAM']);
+    const num = (v: string | undefined) => Number(v);
+    const waistM = m.points.find((p) => p.pomCode === 'WAIST_W')!;
+    expect([num(waistM.specCm), num(waistM.toleranceMinusCm), num(waistM.tolerancePlusCm)]).toEqual([
+      34, 1, 1,
+    ]);
+    expect(num(l.points.find((p) => p.pomCode === 'WAIST_W')!.specCm)).toBe(36);
+    expect(num(l.points.find((p) => p.pomCode === 'INSEAM')!.specCm)).toBe(70);
+    // Another inspector does not see the inspection.
+    const other = await h.user([{ role: 'QC_INSPECTOR' }]);
+    await h.http().get(`${FIELD}/inspections/${insp.id}/measurement-spec`).set(other.auth).expect(404);
+  });
+});

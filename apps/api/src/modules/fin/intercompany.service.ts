@@ -169,14 +169,24 @@ export class IntercompanyService {
    * Landed-cost and duty posting for LGX (AC-20 groundwork). LGX allocates; FIN capitalises the charges into inventory:
    * Dr inventory, Cr freight/clearing accrual and customs duty payable. An `accrual` is posted at clearance and reversed
    * when the `final` posting arrives. Idempotent per shipment and kind.
+   * A late charge after finalisation (spec §4.7 (c)) posts an `adjustment` (event `fin.landed_cost_adjustment`):
+   * Dr inventory for the part revalued on stock and Dr COGS for the part on goods already sold, Cr freight/clearing
+   * accrual and customs duty payable. Idempotent per LGX posting.
    */
   async postLandedCost(v: z.infer<typeof S.LandedCostIn>) {
     await this.access.assert('fin.landed_cost.post', { legalEntityId: v.legalEntityId });
     const le = await this.org.legalEntity(v.legalEntityId);
+    const adjustment = v.kind === 'adjustment';
+    if (adjustment && !v.sourcePostingId)
+      throw AppError.badRequest(
+        'FIN_SOURCE_POSTING_REQUIRED',
+        'sourcePostingId is required for a landed-cost adjustment',
+      );
     return this.db.tx(async () => {
       const dup = await this.db.one(
-        `SELECT * FROM fin.landed_cost_posting WHERE shipment_id = $1 AND kind = $2`,
-        [v.shipmentId, v.kind],
+        `SELECT * FROM fin.landed_cost_posting WHERE shipment_id = $1 AND kind = $2
+           AND ($3::uuid IS NULL OR source_posting_id = $3)`,
+        [v.shipmentId, v.kind, adjustment ? v.sourcePostingId : null],
       );
       if (dup) return toApi(dup);
       const freight = Decimal.of(v.freightAmount);
@@ -184,6 +194,7 @@ export class IntercompanyService {
       const other = Decimal.of(v.otherAmount);
       const total = freight.add(duty).add(other);
       if (!total.gt(0)) throw AppError.rule('FIN_LANDED_COST_ZERO', 'Landed cost must be greater than zero');
+      const cogs = adjustment ? Decimal.min(Decimal.of(v.cogsAmount ?? '0'), total) : Decimal.ZERO;
       if (v.kind === 'final') {
         const accrual = await this.db.one<{ id: string; journal_id: string; legal_entity_id: string }>(
           `SELECT id, journal_id, legal_entity_id FROM fin.landed_cost_posting WHERE shipment_id = $1 AND kind = 'accrual' AND status = 'posted'`,
@@ -194,15 +205,20 @@ export class IntercompanyService {
           await updateRow(this.db, 'fin.landed_cost_posting', accrual.id, { status: 'superseded' });
         }
       }
-      const j = await this.posting.post('fin.landed_cost', {
+      const j = await this.posting.post(adjustment ? 'fin.landed_cost_adjustment' : 'fin.landed_cost', {
         legalEntityId: le.id,
         date: v.postingDate,
         currency: v.currency ?? le.functionalCurrency,
-        amounts: { inventory: total, landed_cost_accrual: freight.add(other), duty_payable: duty },
+        amounts: {
+          inventory: total.sub(cogs),
+          ...(adjustment ? { cogs } : {}),
+          landed_cost_accrual: freight.add(other),
+          duty_payable: duty,
+        },
         dimensions: { locationId: v.locationId ?? null },
         sourceType: 'lgx.shipment',
         sourceId: v.shipmentId,
-        postingKey: `landed_cost:${v.shipmentId}:${v.kind}`,
+        postingKey: `landed_cost:${v.shipmentId}:${v.kind}${adjustment ? `:${v.sourcePostingId}` : ''}`,
         narration: `Landed cost ${v.kind} for shipment ${v.shipmentId}`,
       });
       const row = await insertRow(this.db, 'fin.landed_cost_posting', {
@@ -214,6 +230,8 @@ export class IntercompanyService {
         freightAmount: freight.toFixed(4),
         dutyAmount: duty.toFixed(4),
         otherAmount: other.toFixed(4),
+        cogsAmount: cogs.toFixed(4),
+        sourcePostingId: adjustment ? v.sourcePostingId : null,
         journalId: j.id,
       });
       await this.audit.record({

@@ -1,4 +1,5 @@
 import { Inject, Module, type OnModuleInit } from '@nestjs/common';
+import { EventBus, type OutboxEvent } from '../../platform/outbox/event-bus.js';
 import { ApprovalService } from '../../platform/wf/approval.service.js';
 import { CrmModule } from '../crm/index.js';
 import { CtlModule } from '../ctl/index.js';
@@ -38,6 +39,7 @@ export class PosModule implements OnModuleInit {
     @Inject(CloseService) private readonly close: CloseService,
     @Inject(SessionService) private readonly sessions: SessionService,
     @Inject(SaleService) private readonly sales: SaleService,
+    @Inject(EventBus) private readonly bus: EventBus,
   ) {}
 
   onModuleInit() {
@@ -48,5 +50,16 @@ export class PosModule implements OnModuleInit {
     this.close.registerCheck('pos_sessions_reconciled', 'All POS sessions are reconciled', (le, period) =>
       this.sessions.closeCheck(le, period),
     );
+    // FIN registered the sale's invoice / credit note: keep the back-link on the sale.
+    this.bus.subscribe('fin.tax_document.issued', 'pos.link_tax_document', async (e: OutboxEvent) => {
+      const p = e.payload as {
+        taxDocumentId?: string;
+        sourceType?: string;
+        sourceId?: string;
+        docKind?: string;
+      };
+      if (p.sourceType === 'pos.sale' && p.sourceId && p.taxDocumentId)
+        await this.sales.linkTaxDocument(p.sourceId, p.taxDocumentId, p.docKind ?? '');
+    });
   }
 }

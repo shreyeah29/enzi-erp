@@ -69,5 +69,11 @@ export class OmsModule implements OnModuleInit {
       const id = str(e.payload.sourceId);
       if (e.payload.sourceType === 'rto' && id) await this.fulfilments.onRtoReceived(id, e.aggregateId);
     });
+    this.bus.subscribe('fin.tax_document.issued', 'oms.link_tax_document', async (e: OutboxEvent) => {
+      const id = str(e.payload.sourceId);
+      const doc = str(e.payload.taxDocumentId);
+      if (e.payload.sourceType === 'om.fulfilment' && e.payload.docKind === 'tax_invoice' && id && doc)
+        await this.fulfilments.linkTaxDocument(id, doc);
+    });
   }
 }

@@ -278,6 +278,7 @@ export class LoyaltyService {
         variables: { memberNo: m.member_no, tier: tier.name },
         relatedType: 'crm.membership',
         relatedId: m.id,
+        fallbackEmail: useEmail ? null : (c.email ?? null), // §9.2 I4 (transactional only)
       });
       return this.summary(customer.id);
     });
@@ -832,6 +833,7 @@ export class LoyaltyService {
           variables: { points: d.points, expiresOn },
           relatedType: 'crm.membership',
           relatedId: d.membership_id,
+          fallbackEmail: useEmail ? null : (c.email ?? null), // §9.2 I4 (transactional only)
         });
         if (sent.status === 'suppressed_no_consent') suppressed++;
         else reminded++;
@@ -901,6 +903,7 @@ export class LoyaltyService {
           variables: { code: o.code, validTo },
           relatedType: 'crm.member_offer',
           relatedId: o.id,
+          fallbackEmail: channel === 'email' ? null : (contact.email ?? null), // §9.2 I4 (transactional only)
         });
         issued++;
       }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Decimal } from '@enzi/domain-kernel';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { IntercompanyService } from '../src/modules/fin/index.js';
 import { ShipmentService } from '../src/modules/lgx/index.js';
 import { RequestContext } from '../src/platform/context/request-context.js';
 import { OrgService } from '../src/platform/org/org.service.js';
@@ -211,7 +212,20 @@ describe('AC-18 documents and bill of entry gate customs clearance', () => {
     expect(noBoe.status).toBe(422);
     expect(noBoe.body.code).toBe('LGX_BILL_OF_ENTRY_MISSING');
 
-    // The bill of entry (Finance enters duty); its duty components become charges payable by IN.
+    // The bill of entry (Finance enters duty, §4.7 (f) / §11.3: not the Logistics Coordinator); its duty components
+    // become charges payable by IN.
+    const byCoordinator = await h
+      .http()
+      .put(`${LGX}/shipments/${s.id}/customs-entry`)
+      .set(w.lc.auth)
+      .send({
+        billOfEntryNo: 'BE-LC-1',
+        beDate: today(),
+        portCode: 'INNSA1',
+        assessableValueInr: '1',
+        bcdAmount: '1',
+      });
+    expect(byCoordinator.status).toBe(403);
     await customsEntry(h, w, s.id);
     const lc = await h.http().get(`${LGX}/shipments/${s.id}/landed-cost`).set(w.fc.auth).expect(200);
     const duty = lc.body.charges.map(
@@ -505,6 +519,45 @@ describe('AC-20 landed cost', () => {
     expect(await avgCost(skus[1]!, w.inLe)).toBe(Decimal.of(cost0!).add(1).toFixed(4));
     const adj = await events('lgx.landed_cost.posted', s.id);
     expect(adj[1]!.payload).toMatchObject({ adjustment: true, total: '70.00' });
+    // FIN posts the late charge as a landed-cost adjustment: Dr inventory (stock still held), Cr accrual.
+    await h.drainEvents();
+    const adjPosting = await h.db.query<{
+      kind: string;
+      other_amount: string;
+      cogs_amount: string;
+      journal_id: string;
+    }>(
+      `SELECT kind, other_amount, cogs_amount, journal_id FROM fin.landed_cost_posting WHERE shipment_id = $1 AND kind = 'adjustment'`,
+      [s.id],
+    );
+    expect(adjPosting).toHaveLength(1);
+    expect(adjPosting[0]).toMatchObject({ other_amount: '70.0000', cogs_amount: '0.0000' });
+    const adjLines = await h.db.query<{ line_role: string; debit: string; credit: string }>(
+      `SELECT line_role, debit, credit FROM fin.journal_line WHERE journal_id = $1 ORDER BY line_no`,
+      [adjPosting[0]!.journal_id],
+    );
+    expect(adjLines.map((l) => [l.line_role, l.debit, l.credit])).toEqual([
+      ['inventory', '70.0000', '0.0000'],
+      ['landed_cost_accrual', '0.0000', '70.0000'],
+    ]);
+    // Redelivery does not post twice.
+    await RequestContext.asSystem(() =>
+      h.app.get(IntercompanyService).postLandedCost({
+        legalEntityId: w.inLe,
+        shipmentId: s.id,
+        kind: 'adjustment',
+        sourcePostingId: (adj[1]!.payload as { postingId: string }).postingId,
+        postingDate: (adj[1]!.payload as { postingDate: string }).postingDate,
+        freightAmount: '0',
+        dutyAmount: '0',
+        otherAmount: '70',
+      }),
+    );
+    const n = await h.db.one<{ n: number }>(
+      `SELECT count(*)::int AS n FROM fin.landed_cost_posting WHERE shipment_id = $1 AND kind = 'adjustment'`,
+      [s.id],
+    );
+    expect(n!.n).toBe(1);
   });
 });
 

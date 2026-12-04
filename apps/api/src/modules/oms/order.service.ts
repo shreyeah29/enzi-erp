@@ -606,6 +606,17 @@ export class OrderService {
     };
   }
 
+  /** `/commerce/me/consents` (spec §8.2): the customer's current consent per channel and purpose. */
+  async myConsents(customerId: string) {
+    await this.customers.row(customerId);
+    return this.customers.currentConsents(customerId);
+  }
+
+  /** The customer changes their own consents on the web store; CRM keeps the append-only history (source `web`). */
+  async updateMyConsents(customerId: string, v: z.infer<typeof S.MyConsentsIn>) {
+    return this.customers.recordConsents(customerId, v.consents, v.consentTextVersion, 'web');
+  }
+
   async list(q: z.infer<typeof S.OrderListQuery>) {
     const p: unknown[] = [];
     const where = ['TRUE'];

@@ -1,4 +1,4 @@
-import { Inject, Logger, Module, type OnModuleInit } from '@nestjs/common';
+import { Inject, Module, type OnModuleInit } from '@nestjs/common';
 import { Decimal } from '@enzi/domain-kernel';
 import { Scheduler } from '../../platform/jobs/scheduler.js';
 import { EventBus, type OutboxEvent } from '../../platform/outbox/event-bus.js';
@@ -37,12 +37,14 @@ interface LandedCostPayload {
   legalEntityId: string;
   locationId: string;
   postingDate: string;
+  postingId: string;
   adjustment: boolean;
   currency: string;
   total: string;
   freightAmount: string;
   dutyAmount: string;
   otherAmount: string;
+  skus?: { amountToCogs?: string }[];
 }
 
 /**
@@ -63,8 +65,6 @@ interface LandedCostPayload {
   exports: [ShipmentService, CustomsService, LandedCostService, DiscrepancyService],
 })
 export class LgxModule implements OnModuleInit {
-  private readonly log = new Logger(LgxModule.name);
-
   constructor(
     @Inject(Scheduler) private readonly scheduler: Scheduler,
     @Inject(EventBus) private readonly bus: EventBus,
@@ -139,21 +139,19 @@ export class LgxModule implements OnModuleInit {
         locationId: p.destinationLocationId,
       });
     });
-    // AC-20: capitalise the finalised landed cost (FIN). Adjustments after finalisation are published with
-    // `adjustment: true`; FIN posts one `final` per shipment, so those wait for an FIN adjustment posting [ASM].
+    // AC-20: capitalise the finalised landed cost (FIN). A late charge after finalisation (`adjustment: true`) posts
+    // a FIN adjustment per LGX posting: the share INV put on goods already sold goes to COGS, the rest to inventory.
     this.bus.subscribe('lgx.landed_cost.posted', 'lgx.fin_landed_cost', async (e: OutboxEvent) => {
       const p = e.payload as unknown as LandedCostPayload;
-      if (p.adjustment) {
-        this.log.warn(
-          `Landed cost adjustment ${p.total} for shipment ${p.shipmentId} awaits an FIN adjustment posting`,
-        );
-        return;
-      }
       if (!Decimal.of(p.total).gt(0)) return;
       await this.intercompany.postLandedCost({
         legalEntityId: p.legalEntityId,
         shipmentId: p.shipmentId,
-        kind: 'final',
+        kind: p.adjustment ? 'adjustment' : 'final',
+        sourcePostingId: p.adjustment ? p.postingId : undefined,
+        cogsAmount: p.adjustment
+          ? Decimal.sum((p.skus ?? []).map((s) => s.amountToCogs ?? '0')).toFixed(4)
+          : '0',
         postingDate: p.postingDate,
         currency: p.currency,
         freightAmount: p.freightAmount,

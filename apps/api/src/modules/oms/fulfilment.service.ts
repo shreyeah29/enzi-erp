@@ -328,6 +328,14 @@ export class FulfilmentService {
    * `wms.package.dispatched`: the fulfilment is handed over. Lines in the dispatched parcels ship; lines the
    * warehouse could not pick or pack leave this fulfilment and wait for the next one (partial shipment, DQ 7.7).
    */
+  /** `fin.tax_document.issued` back-link: the fulfilment's GST invoice at dispatch (OD-30). */
+  async linkTaxDocument(fulfilmentId: string, taxDocumentId: string) {
+    await this.db.query(
+      `UPDATE om.fulfilment SET tax_document_id = $2, updated_at = now() WHERE id = $1 AND tax_document_id IS DISTINCT FROM $2`,
+      [fulfilmentId, taxDocumentId],
+    );
+  }
+
   async onDispatched(fulfilmentId: string, businessDate: string) {
     await this.db.tx(async () => {
       const f = await this.db.one<FulfilmentRow>(`SELECT * FROM om.fulfilment WHERE id = $1 FOR UPDATE`, [

@@ -107,6 +107,12 @@ describe('FIN M4 POS tax documents and journals (§6.7)', () => {
     await h.drainEvents();
 
     const [doc] = await taxDocs('pos.sale', saleId);
+    // Back-link from fin.tax_document.issued (POS listens; FIN does not depend on POS).
+    const linked = await h.db.one<{ tax_document_id: string }>(
+      `SELECT tax_document_id FROM pos.sale WHERE id = $1`,
+      [saleId],
+    );
+    expect(linked!.tax_document_id).toBe(doc!.id);
     expect(doc).toMatchObject({
       docKind: 'tax_invoice',
       docNo: invoiceNo,
@@ -196,6 +202,14 @@ describe('FIN M4 POS tax documents and journals (§6.7)', () => {
 
     const [cn] = await taxDocs('pos.sale', ret.body.id);
     const [inv] = await taxDocs('pos.sale', saleId);
+    const links = await h.db.query<{ id: string; tax_document_id: string }>(
+      `SELECT id, tax_document_id FROM pos.sale WHERE id = ANY($1::uuid[])`,
+      [[ret.body.id, saleId]],
+    );
+    expect(Object.fromEntries(links.map((l) => [l.id, l.tax_document_id]))).toEqual({
+      [ret.body.id]: cn!.id,
+      [saleId]: inv!.id,
+    });
     expect(cn).toMatchObject({
       docKind: 'credit_note',
       docNo: done.body.creditNoteNo,
@@ -288,6 +302,11 @@ describe('FIN M4 online invoice and settlements (§6.8)', () => {
 
     const [doc] = await taxDocs('om.fulfilment', f.id);
     expect(doc).toBeTruthy();
+    const linked = await h.db.one<{ tax_document_id: string }>(
+      `SELECT tax_document_id FROM om.fulfilment WHERE id = $1`,
+      [f.id],
+    );
+    expect(linked!.tax_document_id).toBe(doc!.id);
     expect(doc!.docKind).toBe('tax_invoice');
     expect(doc!.docNo).toMatch(/^E/);
     expect(Number(doc!.total)).toBe(Number(paidAmount)); // one fulfilment invoices the whole order
@@ -659,5 +678,38 @@ describe('Messaging adapters (I4-I6)', () => {
       [r.body.fallbackMessageId],
     );
     expect(fb).toEqual({ channel: 'email', recipient: 'ravi@example.com', status: 'queued' });
+  });
+
+  it('an OMS order notification on WhatsApp falls back to the customer e-mail when it fails', async () => {
+    const msg = h.app.get(MessagingService);
+    const s = await onlineStyle(h, ow, '999');
+    const sku = s.skus[0]!.id;
+    await stockAt(h, sku, ow.org.locations.wh, 5);
+    const email = `${uniq('buyer').toLowerCase()}@example.com`;
+    const placed = await guestOrder(h, [{ skuId: sku, qty: 1 }], { email });
+    await pay(h, placed.gatewayOrderRef);
+    const wa = await h.db.one<{ id: string; fallback_recipient: string | null }>(
+      `SELECT m.id, m.fallback_recipient FROM msg.message m JOIN msg.template t ON t.id = m.template_id
+       WHERE m.related_id = $1 AND t.code = 'OMS_ORDER_CONFIRMED' AND m.channel = 'whatsapp'`,
+      [placed.orderId],
+    );
+    expect(wa?.fallback_recipient).toBe(email);
+    await msg.dispatchQueued(10, [wa!.id]);
+    const sent = await h.db.one<{ provider_message_id: string }>(
+      `SELECT provider_message_id FROM msg.message WHERE id = $1`,
+      [wa!.id],
+    );
+    const r = await webhook('whatsapp', {
+      eventId: uniq('ev-'),
+      providerMessageId: sent!.provider_message_id,
+      status: 'failed',
+      error: 'user not on WhatsApp',
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const fb = await h.db.one<{ channel: string; recipient: string; related_id: string }>(
+      `SELECT channel, recipient, related_id FROM msg.message WHERE id = $1`,
+      [r.body.fallbackMessageId],
+    );
+    expect(fb).toEqual({ channel: 'email', recipient: email, related_id: placed.orderId });
   });
 });

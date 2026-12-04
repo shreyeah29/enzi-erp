@@ -9,6 +9,7 @@ import { AccessService, scopeSql } from '../../platform/iam/access.service.js';
 import { NumberingService } from '../../platform/numbering/numbering.service.js';
 import { OrgService } from '../../platform/org/org.service.js';
 import type { OutboxEvent } from '../../platform/outbox/event-bus.js';
+import { OutboxService } from '../../platform/outbox/outbox.service.js';
 import type * as S from './fin.schemas.js';
 import { GstComplianceService } from './gst-compliance.service.js';
 import { LedgerService } from './ledger.service.js';
@@ -161,6 +162,7 @@ export class TaxDocumentService {
     @Inject(LedgerService) private readonly ledger: LedgerService,
     @Inject(TaxConfigService) private readonly taxConfig: TaxConfigService,
     @Inject(GstComplianceService) private readonly gst: GstComplianceService,
+    @Inject(OutboxService) private readonly outbox: OutboxService,
   ) {}
 
   // =====================================================================================================
@@ -287,6 +289,15 @@ export class TaxDocumentService {
       },
     });
     if (doc.einvoice_required) await this.gst.queueEinvoice(doc.id);
+    // Back-link for the source module (POS sale, OMS fulfilment): FIN does not depend on them, they listen.
+    await this.outbox.publish('fin.tax_document.issued', TAX_DOC_SUBJECT, doc.id, {
+      taxDocumentId: doc.id,
+      docKind: d.docKind,
+      docNo: d.docNo,
+      sourceType: d.sourceType,
+      sourceId: d.sourceId,
+      legalEntityId: d.legalEntityId,
+    });
     return { doc, totals };
   }
 

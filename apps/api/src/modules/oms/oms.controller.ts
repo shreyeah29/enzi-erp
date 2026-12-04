@@ -8,6 +8,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { Db } from '../../platform/db/db.js';
@@ -81,6 +82,12 @@ export class CommerceController {
   }
   @Public() @Get('me/orders/:orderNo') async myOrder(@Param('orderNo') no: string, @Headers() h: H) {
     return this.orders.myOrder(no, await this.session.require(h));
+  }
+  @Public() @Get('me/consents') async myConsents(@Headers() h: H) {
+    return this.orders.myConsents(await this.session.require(h));
+  }
+  @Public() @Put('me/consents') async updateMyConsents(@Body() b: unknown, @Headers() h: H) {
+    return this.orders.updateMyConsents(await this.session.require(h), parse(S.MyConsentsIn, b));
   }
   @Public() @Post('me/orders/:orderNo/payment/verify') @HttpCode(200) async verify(
     @Param('orderNo') no: string,

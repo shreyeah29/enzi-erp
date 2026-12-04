@@ -192,6 +192,8 @@ export class OrderCore {
       variables: { name: c.firstName ?? 'there', orderNo: o.order_no, ...vars },
       relatedType: ORDER_SUBJECT,
       relatedId: o.id,
+      // §9.2 I4: a failed WhatsApp order message falls back to e-mail when the customer has an address.
+      fallbackEmail: useEmail ? null : (email ?? null),
     });
   }
 

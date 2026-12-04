@@ -204,13 +204,20 @@ export const IcInvoiceIn = z.object({
 export const LandedCostIn = z.object({
   legalEntityId: z.uuid(),
   shipmentId: z.uuid(),
-  kind: z.enum(['accrual', 'final']),
+  kind: z.enum(['accrual', 'final', 'adjustment']),
   postingDate: date,
   currency: currency.optional(),
   freightAmount: money.default('0'),
   dutyAmount: money.default('0'),
   otherAmount: money.default('0'),
   locationId: z.uuid().optional(),
+  /** `adjustment`: the LGX posting id of the late charge (one adjustment per LGX posting). */
+  sourcePostingId: z.uuid().optional(),
+  /**
+   * `adjustment`: the part of the late charge that INV could not put on stock still held (goods already sold),
+   * charged to COGS instead of inventory.
+   */
+  cogsAmount: money.optional(),
 });
 
 // ---------- close, FX, write-offs ----------

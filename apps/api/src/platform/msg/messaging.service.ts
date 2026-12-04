@@ -83,7 +83,11 @@ export class MessagingService {
 
   async createTemplate(v: z.infer<typeof TemplateIn>) {
     return this.db.tx(async () => {
-      const row = await insertRow(this.db, 'msg.template', v);
+      // `variables` is a jsonb column: a string array would otherwise be sent as text[] by insertRow.
+      const row = await insertRow(this.db, 'msg.template', {
+        ...v,
+        variables: JSON.stringify(v.variables ?? []),
+      });
       await this.audit.record({
         action: 'create',
         subjectType: 'msg.template',

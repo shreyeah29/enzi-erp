@@ -191,6 +191,11 @@ export class QaFieldController {
   get(@Param('id', ParseUUIDPipe) id: string) {
     return this.inspections.get(id);
   }
+  @Get('inspections/:id/measurement-spec')
+  @RequirePermission('qa.inspection.perform')
+  measurementSpec(@Param('id', ParseUUIDPipe) id: string) {
+    return this.inspections.measurementSpec(id);
+  }
   @Post('inspections/:id/start')
   @HttpCode(200)
   @RequirePermission('qa.inspection.perform')

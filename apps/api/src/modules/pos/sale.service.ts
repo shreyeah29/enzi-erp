@@ -1072,6 +1072,18 @@ export class SaleService {
 
   // ---------- views, receipts, lookup ----------
 
+  /**
+   * `fin.tax_document.issued` back-link: the sale's GST invoice, or its credit note when the sale has no invoice
+   * (a pure return). An exchange keeps the invoice.
+   */
+  async linkTaxDocument(saleId: string, taxDocumentId: string, docKind: string) {
+    await this.db.query(
+      `UPDATE pos.sale SET tax_document_id = $2, updated_at = now()
+       WHERE id = $1 AND tax_document_id IS DISTINCT FROM $2 AND ($3 = 'tax_invoice' OR tax_document_id IS NULL)`,
+      [saleId, taxDocumentId, docKind],
+    );
+  }
+
   async get(id: string) {
     await this.load(id, 'pos.sale.view');
     return this.view(id);
