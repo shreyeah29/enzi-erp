@@ -1,4 +1,5 @@
 import { CrmModule } from './crm/index.js';
+import { CsModule } from './cs/index.js';
 import { CtlModule } from './ctl/index.js';
 import { DevModule } from './dev/index.js';
 import { FinModule } from './fin/index.js';
@@ -14,6 +15,7 @@ import { WmsModule } from './wms/index.js';
 
 export const BUSINESS_MODULES = [
   CrmModule,
+  CsModule,
   CtlModule,
   DevModule,
   FinModule,
