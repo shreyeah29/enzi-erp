@@ -1,0 +1,50 @@
+import { Inject, Module, type OnModuleInit } from '@nestjs/common';
+import { ApprovalService } from '../../platform/wf/approval.service.js';
+import { CrmModule } from '../crm/index.js';
+import { CtlModule } from '../ctl/index.js';
+import { CloseService, FinModule } from '../fin/index.js';
+import { InvModule } from '../inv/index.js';
+import { PimModule } from '../pim/index.js';
+import { RplModule } from '../rpl/index.js';
+import { NoPriceFieldsInterceptor, PosAdminController, PosStoreController } from './pos.controller.js';
+import { RegisterService } from './register.service.js';
+import { SaleService, VOID_SUBJECT } from './sale.service.js';
+import { SessionService } from './session.service.js';
+import { NoStoreCredit, STORE_CREDIT_PORT } from './store-credit.port.js';
+
+/**
+ * POS: Store Retail / ENZI Store backend (spec §4.11, §10). Registers on enrolled devices, sessions with blind-count
+ * close (AC-29), online-only sales (AC-28) with no discount or price override (AC-27), returns and exchanges, receipts.
+ * Registers the POS_SALE_VOID approval handler and the FIN close check `pos_sessions_reconciled`.
+ * Store credit is a port that RTN implements; until then `NoStoreCredit` refuses the tender.
+ */
+@Module({
+  imports: [CrmModule, CtlModule, FinModule, InvModule, PimModule, RplModule],
+  controllers: [PosStoreController, PosAdminController],
+  providers: [
+    RegisterService,
+    SessionService,
+    SaleService,
+    NoPriceFieldsInterceptor,
+    { provide: STORE_CREDIT_PORT, useClass: NoStoreCredit },
+  ],
+  exports: [RegisterService, SessionService, SaleService, STORE_CREDIT_PORT],
+})
+export class PosModule implements OnModuleInit {
+  constructor(
+    @Inject(ApprovalService) private readonly approvals: ApprovalService,
+    @Inject(CloseService) private readonly close: CloseService,
+    @Inject(SessionService) private readonly sessions: SessionService,
+    @Inject(SaleService) private readonly sales: SaleService,
+  ) {}
+
+  onModuleInit() {
+    this.approvals.registerHandler(VOID_SUBJECT, {
+      onApproved: (o) => this.sales.onVoidDecided(o, true),
+      onRejected: (o) => this.sales.onVoidDecided(o, false),
+    });
+    this.close.registerCheck('pos_sessions_reconciled', 'All POS sessions are reconciled', (le, period) =>
+      this.sessions.closeCheck(le, period),
+    );
+  }
+}

@@ -918,8 +918,9 @@ describe('FIN month-end close (§6.16)', () => {
       .filter((c: { status: string }) => c.status === 'fail')
       .map((c: { code: string }) => c.code);
     expect(failing).toEqual(['payment_runs_confirmed', 'fx_revaluation']); // the USD invoice is still open
+    // Registered by POS: this entity has no unreconciled POS session. Settlements / payroll are still skipped.
     expect(cl.body.checks.find((c: { code: string }) => c.code === 'pos_sessions_reconciled').status).toBe(
-      'skipped',
+      'pass',
     );
 
     await h

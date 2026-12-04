@@ -8,6 +8,7 @@ import { InvModule } from './inv/index.js';
 import { LgxModule } from './lgx/index.js';
 import { OmsModule } from './oms/index.js';
 import { PimModule } from './pim/index.js';
+import { PosModule } from './pos/index.js';
 import { PrdModule } from './prd/index.js';
 import { QaModule } from './qa/index.js';
 import { RplModule } from './rpl/index.js';
@@ -25,6 +26,7 @@ export const BUSINESS_MODULES = [
   LgxModule,
   OmsModule,
   PimModule,
+  PosModule,
   PrdModule,
   QaModule,
   RplModule,
