@@ -1,0 +1,8 @@
+**/node_modules
+**/dist
+**/coverage
+research
+docs
+.env
+.env.*
+.git

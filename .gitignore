@@ -1,0 +1,24 @@
+# Downloaded Ginesys documentation screenshots (931 images, ~84 MB), preserved locally for visual analysis.
+# Rebuild with: python3 -I research/00-research-plan/tools/image_inventory.py
+# Everything inside the screenshots directory is ignored (the per-page image folders), except the two
+# inventory files below. "/*" is used instead of a trailing "/" on purpose: if the directory itself were
+# ignored, Git would never look inside it and the "!" exceptions could not take effect.
+research/01-ginesys/screenshots/*
+!research/01-ginesys/screenshots/image-inventory.csv
+!research/01-ginesys/screenshots/image-reference-counts.json
+
+# macOS / Python
+.DS_Store
+__pycache__/
+
+# Node / build
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.vite/
+
+# Local environment (never commit secrets)
+.env
+.env.*
+!.env.example

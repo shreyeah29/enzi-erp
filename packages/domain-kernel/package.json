@@ -1,0 +1,22 @@
+{
+  "name": "@enzi/domain-kernel",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared domain primitives: ids, results, state machines (spec §7.3, §14.4)",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "vitest": "^4"
+  }
+}

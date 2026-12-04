@@ -1,0 +1,29 @@
+{
+  "name": "@enzi/backoffice",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ENZI Back Office web app (spec §12)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@enzi/contracts": "workspace:^",
+    "@tanstack/react-query": "^5.108.4",
+    "react": "^19",
+    "react-dom": "^19"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^31.0.1",
+    "vite": "^8.4.1",
+    "vitest": "^4"
+  }
+}

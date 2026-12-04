@@ -1,0 +1,23 @@
+import js from '@eslint/js';
+import globals from 'globals';
+import tseslint from 'typescript-eslint';
+
+export default tseslint.config(
+  { ignores: ['**/dist/**', '**/coverage/**', 'research/**', 'docs/**', 'node_modules/**'] },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    languageOptions: { globals: { ...globals.node } },
+    rules: {
+      'no-console': ['error', { allow: ['warn', 'error'] }],
+      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+      '@typescript-eslint/consistent-type-imports': ['error', { fixStyle: 'inline-type-imports' }],
+      eqeqeq: ['error', 'always'],
+    },
+  },
+  { files: ['apps/backoffice/**/*.{ts,tsx}'], languageOptions: { globals: { ...globals.browser } } },
+  // Process entry points and CLI tools may print to stdout.
+  { files: ['apps/api/src/main.ts', 'tools/**/*.mjs'], rules: { 'no-console': 'off' } },
+  // Nest resolves constructor injections from emitted metadata, so those imports must stay value imports.
+  { files: ['apps/api/src/**/*.ts'], rules: { '@typescript-eslint/consistent-type-imports': 'off' } },
+);

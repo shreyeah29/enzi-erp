@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: enzi
+          POSTGRES_PASSWORD: enzi_ci_pw
+          POSTGRES_DB: enzi_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U enzi" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://enzi:enzi_ci_pw@localhost:5432/enzi_test
+      TEST_DATABASE_URL: postgres://enzi:enzi_ci_pw@localhost:5432/enzi_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - name: Migrate (twice, to prove re-runs are no-ops)
+        run: pnpm db:migrate && pnpm db:migrate && pnpm db:status
+      - run: pnpm test
+      - run: pnpm build
+
+  image:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API container image (not pushed)
+        run: docker build -f apps/api/Dockerfile -t enzi-api:${{ github.sha }} .

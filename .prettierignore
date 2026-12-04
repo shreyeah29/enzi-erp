@@ -1,0 +1,9 @@
+research/
+docs/ENZI_ERP_MASTER_BUILD_SPECIFICATION.md
+pnpm-lock.yaml
+dist/
+coverage/
+
+# Project rules and agent definitions keep their authored formatting
+CLAUDE.md
+.claude/

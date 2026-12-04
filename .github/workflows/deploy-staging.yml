@@ -1,0 +1,52 @@
+# UNTESTED SKELETON (M0). Needs before first use:
+#   1. AWS account and region (OD-28; default ap-south-1), ECR repository "enzi-api",
+#      ECS Fargate cluster/service "enzi-staging", RDS Postgres 16, S3 + CloudFront for the Back Office.
+#   2. GitHub OIDC role for this repository, stored as repository variable AWS_DEPLOY_ROLE_ARN.
+#   3. Repository variables: AWS_REGION, ECR_REGISTRY, BACKOFFICE_BUCKET, CLOUDFRONT_DISTRIBUTION_ID, STAGING_API_URL.
+#   4. A "staging" GitHub environment. Staging DATABASE_URL lives in AWS Secrets Manager, never in GitHub.
+name: deploy-staging
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [ci]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push API image
+        run: |
+          docker build -f apps/api/Dockerfile --build-arg APP_VERSION=${{ github.sha }} \
+            -t ${{ vars.ECR_REGISTRY }}/enzi-api:${{ github.sha }} .
+          docker push ${{ vars.ECR_REGISTRY }}/enzi-api:${{ github.sha }}
+      - name: Run migrations as a one-off ECS task, then roll the service
+        run: |
+          echo "TODO(M0 cloud set-up): aws ecs run-task (migrate) && aws ecs update-service --force-new-deployment"
+          exit 1
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: pnpm }
+      - name: Build and publish Back Office
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @enzi/contracts build
+          pnpm --filter @enzi/backoffice build
+          aws s3 sync apps/backoffice/dist s3://${{ vars.BACKOFFICE_BUCKET }} --delete
+          aws cloudfront create-invalidation --distribution-id ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }} --paths '/*'
+      - name: Smoke test
+        run: curl -fsS ${{ vars.STAGING_API_URL }}/api/v1/health
