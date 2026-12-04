@@ -65,7 +65,9 @@ export class RangeService {
   }
 
   categories() {
-    return this.db.query(`SELECT *, path::text AS path FROM pim.category ORDER BY path`).then(toApiAll);
+    return this.db
+      .query(`SELECT c.*, c.path::text AS path FROM pim.category c ORDER BY c.path`)
+      .then(toApiAll);
   }
 
   async createCategory(v: z.infer<typeof S.CategoryIn>) {
