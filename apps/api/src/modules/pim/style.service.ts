@@ -389,6 +389,46 @@ export class StyleService {
     });
   }
 
+  /** Style colour header for other modules (DEV, SRC). 404 when missing. */
+  async styleColour(id: string) {
+    const r = await this.db.one<{
+      id: string;
+      style_id: string;
+      code: string;
+      status: string;
+      bulk_approved: boolean;
+      bulk_approval_sample_id: string | null;
+      first_po_approved_at: Date | null;
+      style_status: string;
+    }>(
+      `SELECT x.id, x.style_id, x.code, x.status, x.bulk_approved, x.bulk_approval_sample_id, x.first_po_approved_at,
+         s.status AS style_status
+       FROM pim.style_colour x JOIN pim.style s ON s.id = x.style_id WHERE x.id = $1`,
+      [id],
+    );
+    if (!r) throw AppError.notFound('Style colour', id);
+    return {
+      id: r.id,
+      styleId: r.style_id,
+      code: r.code,
+      status: r.status,
+      styleStatus: r.style_status,
+      bulkApproved: r.bulk_approved,
+      bulkApprovalSampleId: r.bulk_approval_sample_id,
+      firstPoApprovedAt: r.first_po_approved_at,
+    };
+  }
+
+  /** Sizes of the style's size scale, in sort order (DEV measurement specs, QA measurement grids). */
+  async styleSizes(styleId: string) {
+    const s = await getRow<StyleRow>(this.db, 'pim.style', styleId, 'Style');
+    const rows = await this.db.query<{ id: string; code: string; sort_order: number }>(
+      `SELECT id, code, sort_order FROM pim.size WHERE size_scale_id = $1 ORDER BY sort_order`,
+      [s.size_scale_id],
+    );
+    return rows.map((r) => ({ id: r.id, code: r.code, sortOrder: r.sort_order }));
+  }
+
   async markStyleReferenced(styleId: string) {
     await this.db.query(`UPDATE pim.style SET referenced_at = coalesce(referenced_at, now()) WHERE id = $1`, [
       styleId,
