@@ -102,7 +102,7 @@ export class ExceptionService {
     });
   }
 
-  async raise(v: S.RaiseIn) {
+  async raise(v: S.RaiseIn): Promise<Record<string, unknown> & { id: string; duplicate: boolean }> {
     return this.db.tx(async () => {
       const existing = await this.db.one<ExceptionRow>(
         `SELECT * FROM ctl.exception WHERE exception_type = $1 AND source_type = $2 AND source_id = $3 AND status = ANY($4)`,
