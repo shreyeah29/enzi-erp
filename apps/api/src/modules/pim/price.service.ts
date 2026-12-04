@@ -34,6 +34,17 @@ export class PriceService implements OnModuleInit {
 
   onModuleInit() {
     this.approvals.registerHandler('pim.price_change', {
+      // M5: the list, date and every line price are what the Founder approves.
+      snapshotSubject: async (id) => ({
+        header: await this.db.one(`SELECT price_list_id, valid_from FROM pim.price_change WHERE id = $1`, [
+          id,
+        ]),
+        lines: await this.db.query(
+          `SELECT line_no, style_colour_id, sku_id, price, mrp FROM pim.price_change_line
+           WHERE price_change_id = $1 ORDER BY line_no`,
+          [id],
+        ),
+      }),
       onApproved: (o) => this.apply(o.subjectId, o.requestId),
       onRejected: async (o) => {
         await updateRow(this.db, 'pim.price_change', o.subjectId, { status: 'rejected' });

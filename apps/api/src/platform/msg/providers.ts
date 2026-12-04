@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { Env } from '../config/env.js';
-import { safeEqual } from '../iam/crypto.js';
+import { type RawBodyReq, signedPayload, signWebhook, verifyWebhook } from '../http/webhook-signature.js';
 import { type Channel, LogMessageProvider, type MessageProvider } from './messaging.service.js';
 
 type Outbound = Parameters<MessageProvider['send']>[0];
@@ -78,8 +78,9 @@ export function messageProviderFromEnv(
 }
 
 /**
- * Delivery-status webhook signature (spec §8.2 `/webhooks/{whatsapp, email}`): HMAC-SHA256 of the JSON body, hex, in
- * `x-enzi-signature`. [ASM] The real adapters verify the provider's own raw-body signature scheme.
+ * Delivery-status webhook signature (spec §8.2 `/webhooks/{whatsapp, email}`): `x-enzi-signature: t=..,v1=..`, an
+ * HMAC-SHA256 over the timestamp and the raw body with a 5-minute replay window (SECURITY_REVIEW M8).
+ * [ASM] The real adapters verify the provider's own raw-body signature scheme.
  */
 export class WebhookSigner {
   private readonly secret: string;
@@ -89,11 +90,12 @@ export class WebhookSigner {
       env.MSG_WEBHOOK_SECRET ?? createHmac('sha256', env.JWT_SECRET).update('msg.webhook').digest('hex');
   }
 
-  sign(body: unknown): string {
-    return createHmac('sha256', this.secret).update(JSON.stringify(body)).digest('hex');
+  /** Sign a body as the provider would (tests, sandbox). `at` defaults to now. */
+  sign(body: unknown, at?: number): string {
+    return signWebhook(this.secret, JSON.stringify(body), at);
   }
 
-  verify(body: unknown, signature: string | undefined): boolean {
-    return !!signature && safeEqual(this.sign(body), signature);
+  verify(body: unknown, signature: string | undefined, req?: RawBodyReq): boolean {
+    return verifyWebhook(this.secret, signedPayload(body, req), signature);
   }
 }

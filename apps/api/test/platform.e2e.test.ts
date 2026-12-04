@@ -401,7 +401,7 @@ describe('files', () => {
       .http()
       .put(url.pathname + url.search)
       .set('content-type', 'application/octet-stream')
-      .send(Buffer.from('hello'))
+      .send(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from('hi')]))
       .expect(204);
     const confirmed = await h
       .http()
@@ -443,7 +443,7 @@ describe('files', () => {
         res.on('end', () => cb(null, Buffer.concat(c)));
       })
       .expect(200);
-    expect((blob.body as Buffer).toString()).toBe('hello');
+    expect((blob.body as Buffer).subarray(3).toString()).toBe('hi');
     expect(intent.body.file.deleteAfter).toBeTruthy();
   });
 
@@ -461,7 +461,7 @@ describe('files', () => {
         .http()
         .put(url.pathname + url.search)
         .set('content-type', 'application/octet-stream')
-        .send(Buffer.from('img'))
+        .send(Buffer.from([0xff, 0xd8, 0xff]))
         .expect(204);
       await h.http().post(`/api/v1/admin/files/${intent.body.file.id}/confirm`).set(u.auth).expect(200);
       return intent.body.file;

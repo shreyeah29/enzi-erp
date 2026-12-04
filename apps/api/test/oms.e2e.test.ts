@@ -195,6 +195,13 @@ describe('AC-35 lock on payment success', () => {
       .set('x-enzi-signature', 'bad')
       .send(body);
     expect(forged.status).toBe(401);
+    // M8: a correctly signed webhook older than the 5-minute window is refused as a replay.
+    const replay = await h
+      .http()
+      .post('/api/v1/webhooks/payment-gateway')
+      .set('x-enzi-signature', gateway(h).sign(body, Date.now() - 600_000))
+      .send(body);
+    expect(replay.status).toBe(401);
     const signed = gateway(h).sign(body);
     const ok = await h
       .http()

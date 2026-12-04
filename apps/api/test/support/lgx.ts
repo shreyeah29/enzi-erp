@@ -108,18 +108,25 @@ export async function releasedPo(
 
 /** A stored file (presign, PUT, confirm), ready to attach. */
 export async function storedFile(h: Harness, user: User, name = 'doc.pdf') {
+  const jpg = name.endsWith('.jpg');
+  const bytes = jpg ? Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00]) : Buffer.from('%PDF-');
   const f = await h
     .http()
     .post('/api/v1/admin/files')
     .set(user.auth)
-    .send({ originalName: name, mimeType: 'application/pdf', sizeBytes: 3, retentionClass: 'invoice_8y' })
+    .send({
+      originalName: name,
+      mimeType: jpg ? 'image/jpeg' : 'application/pdf',
+      sizeBytes: 5,
+      retentionClass: 'invoice_8y',
+    })
     .expect(201);
   const u = new URL(f.body.uploadUrl);
   await h
     .http()
     .put(u.pathname + u.search)
     .set('content-type', 'application/octet-stream')
-    .send(Buffer.from('pdf'))
+    .send(bytes)
     .expect(204);
   await h.http().post(`/api/v1/admin/files/${f.body.file.id}/confirm`).set(user.auth).expect(200);
   return f.body.file.id as string;

@@ -6,6 +6,7 @@ import { Db } from '../../platform/db/db.js';
 import { insertRow, lockRow, toApiAll, updateRow } from '../../platform/db/sql.js';
 import { AppError } from '../../platform/errors/app-error.js';
 import { AccessService } from '../../platform/iam/access.service.js';
+import { keyringFromEnv } from '../../platform/iam/crypto.js';
 import type { Channel } from '../../platform/msg/messaging.service.js';
 import { OrgService } from '../../platform/org/org.service.js';
 import { OutboxService } from '../../platform/outbox/outbox.service.js';
@@ -61,7 +62,7 @@ export class CustomerService {
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(ENV) env: Env,
   ) {
-    this.pii = new PiiCipher(Buffer.from(env.DATA_ENCRYPTION_KEY, 'base64'));
+    this.pii = new PiiCipher(Buffer.from(env.DATA_ENCRYPTION_KEY, 'base64'), keyringFromEnv(env));
   }
 
   // ---------- lookups ----------

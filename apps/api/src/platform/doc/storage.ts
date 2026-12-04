@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
+import { safeEqual } from '../iam/crypto.js';
 
 /** Object storage port (spec §7.8). Production adapter: S3 presigned URLs. Local adapter: disk + HMAC-signed URLs. */
 export interface ObjectStorage {
@@ -34,7 +35,7 @@ export class LocalDiskStorage implements ObjectStorage {
   }
 
   verify(op: 'put' | 'get', key: string, exp: number, sig: string): boolean {
-    return exp >= Math.floor(Date.now() / 1000) && this.sign(op, key, exp) === sig;
+    return exp >= Math.floor(Date.now() / 1000) && safeEqual(this.sign(op, key, exp), sig);
   }
 
   presignPut(key: string, ttl: number) {
@@ -45,7 +46,7 @@ export class LocalDiskStorage implements ObjectStorage {
   }
   private path(key: string) {
     const p = resolve(join(this.root, key));
-    if (!p.startsWith(this.root)) throw new Error('Invalid storage key');
+    if (!p.startsWith(this.root + sep)) throw new Error('Invalid storage key');
     return p;
   }
   async put(key: string, data: Buffer) {

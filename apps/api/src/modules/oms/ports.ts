@@ -1,7 +1,12 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { ENV, type Env } from '../../platform/config/env.js';
-import { safeEqual } from '../../platform/iam/crypto.js';
+import {
+  type RawBodyReq,
+  signedPayload,
+  signWebhook,
+  verifyWebhook,
+} from '../../platform/http/webhook-signature.js';
 
 // =======================================================================================================
 // Payment gateway (spec §9.1 PaymentGatewayPort, I1). Provider not chosen: OD-22.
@@ -43,8 +48,11 @@ export interface PaymentGatewayPort {
   /** The verify call (I1): the gateway's view of a payment. */
   fetchStatus(gatewayOrderRef: string): Promise<GatewayPaymentStatus>;
   refund(v: { gatewayPaymentRef: string; amount: string }): Promise<{ refundRef: string }>;
-  /** Signature check and normalisation of an inbound webhook. Returns null when the signature is invalid. */
-  parseWebhook(body: unknown, signature: string | undefined): GatewayEvent | null;
+  /**
+   * Signature check and normalisation of an inbound webhook. Returns null when the signature is invalid or outside
+   * the replay window. `rawBody` is the exact request body when the HTTP layer kept it.
+   */
+  parseWebhook(body: unknown, signature: string | undefined, rawBody?: RawBodyReq): GatewayEvent | null;
 }
 
 /**
@@ -103,12 +111,13 @@ export class FakePaymentGateway implements PaymentGatewayPort {
     return Promise.resolve({ refundRef });
   }
 
-  sign(body: unknown): string {
-    return createHmac('sha256', this.secret).update(JSON.stringify(body)).digest('hex');
+  /** `t=..,v1=..` over the timestamp and body (SECURITY_REVIEW M8). `at` defaults to now. */
+  sign(body: unknown, at?: number): string {
+    return signWebhook(this.secret, JSON.stringify(body), at);
   }
 
-  parseWebhook(body: unknown, signature: string | undefined): GatewayEvent | null {
-    if (!signature || !safeEqual(this.sign(body), signature)) return null;
+  parseWebhook(body: unknown, signature: string | undefined, req?: RawBodyReq): GatewayEvent | null {
+    if (!verifyWebhook(this.secret, signedPayload(body, req), signature)) return null;
     const b = body as Record<string, unknown>;
     const t = String(b.event ?? '');
     return {
@@ -178,7 +187,7 @@ export interface CourierPort {
     toPostalCode: string;
     parcels: { packageId: string; weightKg: string | null }[];
   }): Promise<{ courierCode: string; awbNo: string; trackingUrl: string; parcelAwbs: string[] }>;
-  parseWebhook(body: unknown, signature: string | undefined): CourierEvent | null;
+  parseWebhook(body: unknown, signature: string | undefined, rawBody?: RawBodyReq): CourierEvent | null;
 }
 
 /** Local courier: books sequential AWBs, signs tracking webhooks like FakePaymentGateway. */
@@ -208,12 +217,12 @@ export class FakeCourier implements CourierPort {
     });
   }
 
-  sign(body: unknown): string {
-    return createHmac('sha256', this.secret).update(JSON.stringify(body)).digest('hex');
+  sign(body: unknown, at?: number): string {
+    return signWebhook(this.secret, JSON.stringify(body), at);
   }
 
-  parseWebhook(body: unknown, signature: string | undefined): CourierEvent | null {
-    if (!signature || !safeEqual(this.sign(body), signature)) return null;
+  parseWebhook(body: unknown, signature: string | undefined, req?: RawBodyReq): CourierEvent | null {
+    if (!verifyWebhook(this.secret, signedPayload(body, req), signature)) return null;
     const b = body as Record<string, unknown>;
     const s = String(b.status ?? '');
     const known: CourierStatus[] = [

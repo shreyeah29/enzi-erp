@@ -1,6 +1,8 @@
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
+import { uuidv7 } from '@enzi/domain-kernel';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { RequestContext } from '../context/request-context.js';
 import { Db } from '../db/db.js';
 import { insertRow, toApi, toApiAll, updateRow } from '../db/sql.js';
 import { AppError } from '../errors/app-error.js';
@@ -60,6 +62,21 @@ export class UsersService implements OnModuleInit {
       },
       onRejected: async () => undefined,
     });
+    // H2: roles carrying sensitive permissions are assigned only after Founder approval (§11.3).
+    this.approvals.registerHandler('iam.role_assignment', {
+      onApproved: async (o) => {
+        const s = o.snapshot as z.infer<typeof AssignIn> & { userId: string; roleId: string };
+        await this.insertAssignment(o.subjectId, s.userId, s.roleId, s);
+      },
+      onRejected: async () => undefined,
+    });
+  }
+
+  private async revokeSessions(userId: string) {
+    await this.db.query(
+      `UPDATE iam.refresh_token SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId],
+    );
   }
 
   listUsers() {
@@ -157,6 +174,8 @@ export class UsersService implements OnModuleInit {
         'scopeId is required for legal_entity and location scopes, and not allowed for global',
       );
     }
+    if (userId === RequestContext.userId())
+      throw AppError.forbidden('IAM_SELF_ASSIGN', 'You cannot change your own role assignments');
     return this.db.tx(async () => {
       const role = await this.db.one<{ id: string }>(`SELECT id FROM iam.role WHERE code = $1`, [v.roleCode]);
       if (!role) throw AppError.notFound('Role', v.roleCode);
@@ -172,38 +191,66 @@ export class UsersService implements OnModuleInit {
       ) {
         throw AppError.notFound('Location', v.scopeId);
       }
-      const row = await insertRow(this.db, 'iam.role_assignment', {
-        userId,
-        roleId: role.id,
-        scopeType: v.scopeType,
-        scopeId: v.scopeId ?? null,
-        validFrom: v.validFrom,
-        validTo: v.validTo,
-      });
-      // MFA becomes mandatory once a user holds any sensitive permission (spec §11.1).
-      await this.db.query(
-        `UPDATE iam."user" SET mfa_required = true WHERE id = $1 AND EXISTS (
-           SELECT 1 FROM iam.role_permission rp JOIN iam.permission p ON p.id = rp.permission_id
-           WHERE rp.role_id = $2 AND p.is_sensitive)`,
-        [userId, role.id],
-      );
-      await this.audit.record({
-        action: 'create',
-        subjectType: 'iam.role_assignment',
-        subjectId: row.id as string,
-        after: { userId, ...v },
-      });
-      return toApi(row);
+      if (await this.roleIsSensitive(role.id)) {
+        const assignmentId = uuidv7();
+        const req = await this.approvals.request({
+          policyCode: 'SENSITIVE_ROLE_ASSIGN',
+          subjectType: 'iam.role_assignment',
+          subjectId: assignmentId,
+          snapshot: { userId, roleId: role.id, ...v },
+          excludedDeciders: [userId], // the grantee may never approve their own role
+        });
+        return { status: 'pending_approval', approvalRequestId: req.id, assignmentId };
+      }
+      return this.insertAssignment(uuidv7(), userId, role.id, v);
     });
   }
 
+  private async roleIsSensitive(roleId: string): Promise<boolean> {
+    return !!(await this.db.one(
+      `SELECT 1 FROM iam.role_permission rp JOIN iam.permission p ON p.id = rp.permission_id
+       WHERE rp.role_id = $1 AND p.is_sensitive LIMIT 1`,
+      [roleId],
+    ));
+  }
+
+  private async insertAssignment(id: string, userId: string, roleId: string, v: z.infer<typeof AssignIn>) {
+    const row = await insertRow(this.db, 'iam.role_assignment', {
+      id,
+      userId,
+      roleId,
+      scopeType: v.scopeType,
+      scopeId: v.scopeId ?? null,
+      validFrom: v.validFrom,
+      validTo: v.validTo,
+    });
+    // MFA becomes mandatory once a user holds any sensitive permission (spec §11.1).
+    await this.db.query(
+      `UPDATE iam."user" SET mfa_required = true WHERE id = $1 AND EXISTS (
+         SELECT 1 FROM iam.role_permission rp JOIN iam.permission p ON p.id = rp.permission_id
+         WHERE rp.role_id = $2 AND p.is_sensitive)`,
+      [userId, roleId],
+    );
+    await this.revokeSessions(userId); // L1: new rights take effect on a fresh login
+    await this.audit.record({
+      action: 'create',
+      subjectType: 'iam.role_assignment',
+      subjectId: row.id as string,
+      after: { userId, ...v },
+    });
+    return toApi(row);
+  }
+
   async removeAssignment(userId: string, assignmentId: string) {
+    if (userId === RequestContext.userId())
+      throw AppError.forbidden('IAM_SELF_ASSIGN', 'You cannot change your own role assignments');
     return this.db.tx(async () => {
       const r = await this.db.one(
         `DELETE FROM iam.role_assignment WHERE id = $1 AND user_id = $2 RETURNING *`,
         [assignmentId, userId],
       );
       if (!r) throw AppError.notFound('Role assignment', assignmentId);
+      await this.revokeSessions(userId);
       await this.audit.record({
         action: 'delete',
         subjectType: 'iam.role_assignment',

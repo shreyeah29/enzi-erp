@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { decrypt, encrypt } from '../../platform/iam/crypto.js';
+import { decrypt, encrypt, type KeyMaterial } from '../../platform/iam/crypto.js';
 
 /** 10-digit Indian mobiles become +91… [ASM primary market India]; E.164 input is kept. */
 export function normalizePhone(p: string): string {
@@ -32,7 +32,11 @@ export function maskName(n: string | null): string | null {
 export class PiiCipher {
   private readonly hmacKey: Buffer;
 
-  constructor(private readonly key: Buffer) {
+  /** `key` roots the blind index (stable across key rotation); `ring` encrypts (M10). */
+  constructor(
+    key: Buffer,
+    private readonly ring: KeyMaterial = key,
+  ) {
     this.hmacKey = createHmac('sha256', key).update('crm.customer.phone_hash').digest();
   }
 
@@ -41,10 +45,10 @@ export class PiiCipher {
   }
 
   enc(v: string | null | undefined): Buffer | null {
-    return v === null || v === undefined || v === '' ? null : Buffer.from(encrypt(v, this.key), 'utf8');
+    return v === null || v === undefined || v === '' ? null : Buffer.from(encrypt(v, this.ring), 'utf8');
   }
 
   dec(v: Buffer | null | undefined): string | null {
-    return v ? decrypt(v.toString('utf8'), this.key) : null;
+    return v ? decrypt(v.toString('utf8'), this.ring) : null;
   }
 }

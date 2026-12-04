@@ -44,3 +44,36 @@ db/migrations       Forward-only SQL migrations, NNNN_snake_case.sql
 tools/migrate.mjs   Migration runner
 .github/workflows   ci.yml (runs on every PR), deploy-staging.yml (skeleton, needs cloud set-up)
 ```
+
+## Database roles in deployed environments
+
+Locally, one role (`enzi`) runs both the migrations and the API, and nothing below is needed. Staging and production
+use two roles (SECURITY_REVIEW M3), created by `db/roles/app-role.sql`:
+
+| Role         | Used by                              | Rights                                                                                                        |
+| ------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `enzi_owner` | `tools/migrate.mjs` (`DATABASE_URL`) | Owns every schema, table and function                                                                         |
+| `enzi_app`   | API and worker (`APP_DATABASE_URL`)  | SELECT/INSERT/UPDATE/DELETE; only SELECT/INSERT on the audit log and ledgers; no TRUNCATE, no trigger control |
+
+```bash
+# once per database, as the RDS master user (needs CREATEROLE); re-run after a migration adds a schema
+psql "$ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -v owner_password="$ENZI_OWNER_PASSWORD" \
+     -v app_password="$ENZI_APP_PASSWORD" -v current_owner=enzi -f db/roles/app-role.sql
+```
+
+Then run migrations with `DATABASE_URL=postgres://enzi_owner:…` and the API with
+`APP_DATABASE_URL=postgres://enzi_app:…` (it falls back to `DATABASE_URL` when unset). Because `enzi_app` owns
+nothing, it cannot `ALTER TABLE … DISABLE TRIGGER` on the append-only tables.
+
+## Security settings (deployed environments)
+
+| Variable                                          | Purpose                                                                                                                                                                                                        |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APP_DATABASE_URL`                                | Runtime connection as `enzi_app` (above)                                                                                                                                                                       |
+| `TRUST_PROXY`                                     | Express `trust proxy` (`false`, `true`, a hop count, or subnets). Set it to the load balancer hop count so `req.ip` is the client for rate limits and the audit log                                            |
+| `RATE_LIMIT_ENABLED`                              | Login, refresh, OTP, checkout and webhook rate limits. On by default; off by default only when `NODE_ENV=test`                                                                                                 |
+| `DATA_ENCRYPTION_KEYS` / `DATA_ENCRYPTION_KEY_ID` | Keyring for RESTRICTED columns, `kid:base64,kid2:base64`, and the key id new ciphertext uses. `DATA_ENCRYPTION_KEY` remains required: it reads legacy `v1` values                                              |
+| `ALLOW_SANDBOX_ADAPTERS`                          | With `NODE_ENV=production` the API refuses to start while fake or local adapters are bound (payment, courier, disk storage, virus scan, messaging) unless this is `true` (sandbox or staging deployments only) |
+
+The `.env.example` values of `JWT_SECRET` and `DATA_ENCRYPTION_KEY` are refused when `NODE_ENV` is `staging` or
+`production`.

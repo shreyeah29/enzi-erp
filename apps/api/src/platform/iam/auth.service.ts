@@ -7,7 +7,16 @@ import { ENV, type Env } from '../config/env.js';
 import { RequestContext } from '../context/request-context.js';
 import { Db } from '../db/db.js';
 import { AppError } from '../errors/app-error.js';
-import { decrypt, encrypt, newTotpSecret, randomToken, sha256, verifyTotp } from './crypto.js';
+import {
+  decrypt,
+  encrypt,
+  type Keyring,
+  keyringFromEnv,
+  newTotpSecret,
+  randomToken,
+  sha256,
+  verifyTotp,
+} from './crypto.js';
 
 export interface AccessClaims {
   sub: string;
@@ -55,7 +64,7 @@ export const DEVICE_TOKEN_HEADER = 'x-device-token';
 @Injectable()
 export class AuthService {
   private readonly key: Uint8Array;
-  private readonly dataKey: Buffer;
+  private readonly dataKey: Keyring;
 
   constructor(
     @Inject(Db) private readonly db: Db,
@@ -63,7 +72,7 @@ export class AuthService {
     @Inject(AuditService) private readonly audit: AuditService,
   ) {
     this.key = new TextEncoder().encode(env.JWT_SECRET);
-    this.dataKey = Buffer.from(env.DATA_ENCRYPTION_KEY, 'base64');
+    this.dataKey = keyringFromEnv(env);
   }
 
   hashPassword(pw: string): Promise<string> {
@@ -93,19 +102,24 @@ export class AuthService {
     if (u.status === 'locked')
       return fail('locked', 'ACCOUNT_LOCKED', 'Account is locked. Ask an administrator to unlock it.');
     if (u.status !== 'active') return fail(`status ${u.status}`, 'ACCOUNT_INACTIVE', 'Account is not active');
-    if (!(await verify(u.password_hash, password))) {
-      await this.db.query(
+    // A wrong password or a wrong TOTP code both count toward the lockout (SECURITY_REVIEW H3).
+    const countFailure = () =>
+      this.db.query(
         `UPDATE iam."user" SET failed_logins = failed_logins + 1,
            status = CASE WHEN failed_logins + 1 >= $2 THEN 'locked' ELSE status END WHERE id = $1`,
         [u.id, MAX_FAILED],
       );
+    if (!(await verify(u.password_hash, password))) {
+      await countFailure();
       return fail('bad password');
     }
     let mfaOk = !u.mfa_required && !u.mfa_enrolled;
     if (u.mfa_enrolled && u.mfa_secret) {
       if (!totpCode) throw AppError.unauthorized('MFA code required', 'MFA_REQUIRED');
-      if (!verifyTotp(decrypt(u.mfa_secret, this.dataKey), totpCode))
+      if (!verifyTotp(decrypt(u.mfa_secret, this.dataKey), totpCode)) {
+        await countFailure();
         return fail('bad totp', 'MFA_INVALID', 'MFA code is incorrect');
+      }
       mfaOk = true;
     }
     await this.db.query(`UPDATE iam."user" SET failed_logins = 0, last_login_at = now() WHERE id = $1`, [

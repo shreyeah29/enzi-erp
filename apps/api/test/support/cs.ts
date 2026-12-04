@@ -35,7 +35,7 @@ export async function upload(h: Harness, user: User): Promise<string> {
     .http()
     .put(u.pathname + u.search)
     .set('content-type', 'application/octet-stream')
-    .send(Buffer.from('img'))
+    .send(Buffer.from([0xff, 0xd8, 0xff]))
     .expect(204);
   await h.http().post(`/api/v1/admin/files/${f.body.file.id}/confirm`).set(user.auth).expect(200);
   return f.body.file.id as string;

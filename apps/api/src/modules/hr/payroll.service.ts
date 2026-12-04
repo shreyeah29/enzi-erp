@@ -9,7 +9,7 @@ import { insertRow, lockRow, toApi, toApiAll, updateRow } from '../../platform/d
 import { FilesService } from '../../platform/doc/files.service.js';
 import { AppError } from '../../platform/errors/app-error.js';
 import { AccessService, scopeSql } from '../../platform/iam/access.service.js';
-import { decrypt, encrypt } from '../../platform/iam/crypto.js';
+import { decrypt, encrypt, type Keyring, keyringFromEnv } from '../../platform/iam/crypto.js';
 import { OrgService } from '../../platform/org/org.service.js';
 import { OutboxService } from '../../platform/outbox/outbox.service.js';
 import { AttendanceService, monthBounds } from './attendance.service.js';
@@ -86,7 +86,7 @@ export const EXPORT_COLUMNS = [
  */
 @Injectable()
 export class PayrollService {
-  private readonly dataKey: Buffer;
+  private readonly dataKey: Keyring;
 
   constructor(
     @Inject(Db) private readonly db: Db,
@@ -100,7 +100,7 @@ export class PayrollService {
     @Inject(AttendanceService) private readonly attendance: AttendanceService,
     @Inject(ENV) env: Env,
   ) {
-    this.dataKey = Buffer.from(env.DATA_ENCRYPTION_KEY, 'base64');
+    this.dataKey = keyringFromEnv(env);
   }
 
   private async period(id: string, lock = false): Promise<PeriodRow> {

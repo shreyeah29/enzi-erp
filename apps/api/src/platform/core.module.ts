@@ -9,7 +9,11 @@ import { Db } from './db/db.js';
 @Module({
   providers: [
     { provide: ENV, useFactory: () => loadEnv() },
-    { provide: PG_POOL, inject: [ENV], useFactory: (env: Env) => createPool(env.DATABASE_URL) },
+    {
+      provide: PG_POOL,
+      inject: [ENV],
+      useFactory: (env: Env) => createPool(env.APP_DATABASE_URL ?? env.DATABASE_URL),
+    },
     Db,
   ],
   exports: [ENV, PG_POOL, Db],

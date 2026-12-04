@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { uuidv7 } from '@enzi/domain-kernel';
 import { AuditService } from '../audit/audit.service.js';
@@ -21,6 +22,26 @@ export interface ApprovalOutcome {
 export interface ApprovalHandler {
   onApproved(o: ApprovalOutcome): Promise<void>;
   onRejected(o: ApprovalOutcome): Promise<void>;
+  /**
+   * Optional (spec §13.7, SECURITY_REVIEW M5): the subject's approval-relevant state. Its sha256 is stored at request
+   * time and recomputed before an approval executes; if the subject changed in between, the request is cancelled
+   * and the decision fails with 409 APPROVAL_SUBJECT_CHANGED. Return only fields the approver is approving (not
+   * status, row_version or timestamps that the request itself changes).
+   */
+  snapshotSubject?(subjectId: string): Promise<unknown>;
+}
+
+/** Key-order independent JSON, so the hash does not depend on column or property order. */
+export function canonicalJson(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v ?? null);
+  if (v instanceof Date) return JSON.stringify(v.toISOString());
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`;
+  const o = v as Record<string, unknown>;
+  return `{${Object.keys(o)
+    .filter((k) => o[k] !== undefined)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`)
+    .join(',')}}`;
 }
 
 export interface RequestApproval {
@@ -52,6 +73,7 @@ interface RequestRow {
   requested_by: string;
   status: string;
   current_step: number;
+  subject_hash: string | null;
 }
 
 /**
@@ -94,10 +116,11 @@ export class ApprovalService {
       );
       if (!step) throw AppError.rule('APPROVAL_POLICY_EMPTY', `Approval policy ${r.policyCode} has no steps`);
       const id = uuidv7();
+      const subjectHash = await this.subjectHash(r.subjectType, r.subjectId);
       await this.db.query(
         `INSERT INTO wf.approval_request (id, policy_id, subject_type, subject_id, subject_snapshot, legal_entity_id, location_id,
-           requested_by, step_due_at, created_by, updated_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8, CASE WHEN $9::int IS NULL THEN NULL ELSE now() + make_interval(hours => $9::int) END, $8, $8)`,
+           requested_by, step_due_at, created_by, updated_by, subject_hash)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8, CASE WHEN $9::int IS NULL THEN NULL ELSE now() + make_interval(hours => $9::int) END, $8, $8, $10)`,
         [
           id,
           policy.id,
@@ -112,6 +135,7 @@ export class ApprovalService {
           r.locationId ?? null,
           requester,
           step.timeout_hours,
+          subjectHash,
         ],
       );
       await this.audit.record({
@@ -138,6 +162,7 @@ export class ApprovalService {
     const userId = this.access.requireUserId();
     if (decision === 'reject' && !comment?.trim())
       throw AppError.badRequest('COMMENT_REQUIRED', 'A comment is required to reject');
+    if (decision === 'approve') await this.cancelIfSubjectChanged(requestId);
     return this.db.tx(async () => {
       const req = await this.db.one<RequestRow>(
         `SELECT * FROM wf.approval_request WHERE id = $1 FOR UPDATE`,
@@ -251,6 +276,51 @@ export class ApprovalService {
     });
   }
 
+  private async subjectHash(subjectType: string, subjectId: string): Promise<string | null> {
+    const snap = this.handlers.get(subjectType)?.snapshotSubject;
+    if (!snap) return null;
+    return createHash('sha256')
+      .update(canonicalJson(await snap(subjectId)))
+      .digest('hex');
+  }
+
+  /**
+   * M5: before an approval executes, the subject must still be what was submitted. On a mismatch the request is
+   * cancelled (in its own transaction, so the cancellation survives the error) and the decision fails with 409.
+   * Checked again inside the decision transaction for a change that lands between the two reads.
+   */
+  private async cancelIfSubjectChanged(requestId: string) {
+    const changed = async (lock: boolean) => {
+      const req = await this.db.one<RequestRow>(
+        `SELECT * FROM wf.approval_request WHERE id = $1 ${lock ? 'FOR UPDATE' : ''}`,
+        [requestId],
+      );
+      if (!req || req.status !== 'pending' || !req.subject_hash) return null;
+      const now = await this.subjectHash(req.subject_type, req.subject_id);
+      return now !== null && now !== req.subject_hash.trim() ? req : null;
+    };
+    const stale = this.db.inTransaction ? await changed(true) : await this.db.tx(() => changed(true));
+    if (!stale) return;
+    const cancel = async () => {
+      await this.cancelInternal(stale.id, 'subject_changed');
+      await this.outbox.publish('wf.approval.decided', 'wf.approval_request', stale.id, {
+        subjectType: stale.subject_type,
+        subjectId: stale.subject_id,
+        status: 'cancelled',
+        reason: 'subject_changed',
+      });
+    };
+    // Outside a surrounding transaction the cancellation commits on its own; inside one (a module's own decide
+    // wrapper) it is rolled back with the error, and the next attempt fails the same way.
+    if (this.db.inTransaction) await cancel();
+    else await this.db.tx(cancel);
+    throw AppError.conflict(
+      'APPROVAL_SUBJECT_CHANGED',
+      'The document changed after it was submitted for approval; the request was cancelled. Submit it again.',
+      { requestId: stale.id },
+    );
+  }
+
   async cancel(requestId: string) {
     const userId = this.access.requireUserId();
     return this.db.tx(async () => {
@@ -277,7 +347,7 @@ export class ApprovalService {
     for (const r of rows) await this.cancelInternal(r.id);
   }
 
-  private async cancelInternal(id: string) {
+  private async cancelInternal(id: string, reason?: string) {
     await this.db.query(
       `UPDATE wf.approval_request SET status = 'cancelled', decided_at = now(), updated_at = now(), row_version = row_version + 1 WHERE id = $1`,
       [id],
@@ -286,7 +356,7 @@ export class ApprovalService {
       action: 'state_change',
       subjectType: 'wf.approval_request',
       subjectId: id,
-      after: { status: 'cancelled' },
+      after: { status: 'cancelled', ...(reason ? { reason } : {}) },
     });
   }
 

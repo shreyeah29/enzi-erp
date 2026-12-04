@@ -10,8 +10,10 @@ import {
   Post,
   Put,
   Query,
+  Req,
 } from '@nestjs/common';
 import { Db } from '../../platform/db/db.js';
+import type { RawBodyReq } from '../../platform/http/webhook-signature.js';
 import { insertRow, toApiAll } from '../../platform/db/sql.js';
 import { parse } from '../../platform/http/validation.js';
 import { Public, RequirePermission } from '../../platform/iam/permissions.decorator.js';
@@ -215,17 +217,19 @@ export class OmsWebhookController {
 
   @Public() @Post('payment-gateway') @HttpCode(200) async payment(
     @Body() b: unknown,
+    @Req() req: RawBodyReq,
     @Headers('x-enzi-signature') sig?: string,
   ) {
-    const ev = this.gateway.parseWebhook(b, sig);
+    const ev = this.gateway.parseWebhook(b, sig, req);
     return this.inbox.receive(`payment:${this.gateway.name}`, ev, b, () => this.orders.onGatewayEvent(ev!));
   }
 
   @Public() @Post('courier') @HttpCode(200) async courierEvent(
     @Body() b: unknown,
+    @Req() req: RawBodyReq,
     @Headers('x-enzi-signature') sig?: string,
   ) {
-    const ev = this.courier.parseWebhook(b, sig);
+    const ev = this.courier.parseWebhook(b, sig, req);
     return this.inbox.receive(`courier:${this.courier.name}`, ev, b, () =>
       this.fulfilments.onCourierEvent(ev!),
     );

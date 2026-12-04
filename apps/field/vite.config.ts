@@ -1,11 +1,19 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
+/** The CSP meta tag in index.html blocks Vite's inline HMR preamble, so the dev server drops it (build keeps it). */
+const devWithoutCsp = {
+  name: 'enzi-dev-without-csp',
+  apply: 'serve' as const,
+  transformIndexHtml: (html: string) =>
+    html.replace(/\s*<meta http-equiv="Content-Security-Policy"[^>]*>/, ''),
+};
+
 const api = process.env.API_ORIGIN ?? 'http://localhost:3000';
 
 // Dev server proxies /api to the local API so the browser sees one origin (no CORS in development).
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), devWithoutCsp],
   server: { port: 5174, proxy: { '/api': api } },
   preview: { port: 4174, proxy: { '/api': api } },
   build: {

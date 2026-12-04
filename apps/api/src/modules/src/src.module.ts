@@ -49,14 +49,17 @@ export class SrcModule implements OnModuleInit {
       return tp ? { techPackId: tp.id } : null;
     });
     this.approvals.registerHandler(PO_SUBJECT, {
+      snapshotSubject: (id) => this.pos.approvalState(id), // M5
       onApproved: (o) => this.pos.onPoApproved(o),
       onRejected: (o) => this.pos.onPoRejected(o),
     });
     this.approvals.registerHandler(REVISION_SUBJECT, {
+      snapshotSubject: (id) => this.pos.revisionApprovalState(id), // M5
       onApproved: (o) => this.pos.onRevisionApproved(o),
       onRejected: (o) => this.pos.onRevisionRejected(o),
     });
     this.approvals.registerHandler(BANK_SUBJECT, {
+      snapshotSubject: (id) => this.suppliers.bankApprovalState(id), // M5
       onApproved: (o) => this.suppliers.onBankApproved(o),
       onRejected: (o) => this.suppliers.onBankRejected(o),
     });

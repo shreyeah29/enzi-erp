@@ -636,6 +636,10 @@ describe('Messaging adapters (I4-I6)', () => {
     const pmid = email.sent.at(-1)!.providerMessageId;
     const body = { eventId: uniq('ev-'), providerMessageId: pmid, status: 'delivered' };
     expect((await webhook('email', body, 'bad')).status).toBe(401);
+    // M8: the signature covers a timestamp; a correctly signed but 10-minute-old request is a replay.
+    expect((await webhook('email', body, signer().sign(body, Date.now() - 600_000))).status).toBe(401);
+    // ...and a signature over a different body does not verify.
+    expect((await webhook('email', body, signer().sign({ ...body, status: 'failed' }))).status).toBe(401);
     expect((await webhook('email', body)).body).toMatchObject({ duplicate: false });
     expect((await webhook('email', body)).body).toMatchObject({ duplicate: true });
     const after = await h.db.one<{ status: string }>(`SELECT status FROM msg.message WHERE id = $1`, [

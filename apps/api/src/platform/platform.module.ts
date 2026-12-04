@@ -4,6 +4,7 @@ import { AuditService } from './audit/audit.service.js';
 import { ENV, type Env } from './config/env.js';
 import { FilesController } from './doc/files.controller.js';
 import { FilesService } from './doc/files.service.js';
+import { PassThroughVirusScan, VIRUS_SCAN } from './doc/file-checks.js';
 import { LocalDiskStorage, OBJECT_STORAGE } from './doc/storage.js';
 import { AccessService } from './iam/access.service.js';
 import { AuthController } from './iam/auth.controller.js';
@@ -64,11 +65,13 @@ const services = [
       useFactory: (env: Env) =>
         new LocalDiskStorage(env.FILE_STORAGE_DIR, env.PUBLIC_BASE_URL, env.JWT_SECRET),
     },
+    // M7: no scanner chosen yet; the pass-through adapter is refused in production (adapter guard).
+    { provide: VIRUS_SCAN, useValue: new PassThroughVirusScan() },
     // I4-I6: adapter per channel from the environment, `log` by default (providers not chosen, OD-25).
     { provide: MESSAGE_PROVIDER, inject: [ENV], useFactory: (env: Env) => messageProviderFromEnv(env) },
     { provide: WebhookSigner, inject: [ENV], useFactory: (env: Env) => new WebhookSigner(env) },
   ],
-  exports: [...services, OBJECT_STORAGE, MESSAGE_PROVIDER, WebhookSigner],
+  exports: [...services, OBJECT_STORAGE, VIRUS_SCAN, MESSAGE_PROVIDER, WebhookSigner],
 })
 export class PlatformModule implements OnModuleInit {
   constructor(

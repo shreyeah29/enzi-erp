@@ -330,7 +330,7 @@ describe('style lifecycle and sellability', () => {
       .http()
       .put(u.pathname + u.search)
       .set('content-type', 'application/octet-stream')
-      .send(Buffer.from('img'))
+      .send(Buffer.from([0xff, 0xd8, 0xff]))
       .expect(204);
     await h.http().post(`/api/v1/admin/files/${f.body.file.id}/confirm`).set(merch.auth).expect(200);
     await h

@@ -7,7 +7,7 @@ import { Db } from '../../platform/db/db.js';
 import { insertRow, lockRow, toApi, toApiAll, updateRow } from '../../platform/db/sql.js';
 import { AppError } from '../../platform/errors/app-error.js';
 import { AccessService, scopeSql } from '../../platform/iam/access.service.js';
-import { decrypt, encrypt } from '../../platform/iam/crypto.js';
+import { decrypt, encrypt, type Keyring, keyringFromEnv } from '../../platform/iam/crypto.js';
 import { OrgService } from '../../platform/org/org.service.js';
 import type * as S from './hr.schemas.js';
 
@@ -62,7 +62,7 @@ export function maskEmail(e: string | null): string | null {
  */
 @Injectable()
 export class EmployeeService {
-  private readonly dataKey: Buffer;
+  private readonly dataKey: Keyring;
 
   constructor(
     @Inject(Db) private readonly db: Db,
@@ -71,7 +71,7 @@ export class EmployeeService {
     @Inject(OrgService) private readonly org: OrgService,
     @Inject(ENV) env: Env,
   ) {
-    this.dataKey = Buffer.from(env.DATA_ENCRYPTION_KEY, 'base64');
+    this.dataKey = keyringFromEnv(env);
   }
 
   // ---------- lookups used by other services and modules ----------

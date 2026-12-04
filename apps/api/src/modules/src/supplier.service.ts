@@ -8,7 +8,7 @@ import { Db } from '../../platform/db/db.js';
 import { getRow, insertRow, lockRow, toApi, toApiAll, updateRow } from '../../platform/db/sql.js';
 import { AppError } from '../../platform/errors/app-error.js';
 import { AccessService } from '../../platform/iam/access.service.js';
-import { decrypt, encrypt } from '../../platform/iam/crypto.js';
+import { decrypt, encrypt, type Keyring, keyringFromEnv } from '../../platform/iam/crypto.js';
 import { OrgService } from '../../platform/org/org.service.js';
 import { OutboxService } from '../../platform/outbox/outbox.service.js';
 import { ApprovalService, type ApprovalOutcome } from '../../platform/wf/approval.service.js';
@@ -52,7 +52,7 @@ export const BANK_SUBJECT = 'src.supplier_bank_account';
 /** Supplier master, sites, contacts, payment terms and restricted bank details (spec §4.4, §5.7). */
 @Injectable()
 export class SupplierService {
-  private readonly dataKey: Buffer;
+  private readonly dataKey: Keyring;
 
   constructor(
     @Inject(Db) private readonly db: Db,
@@ -63,7 +63,7 @@ export class SupplierService {
     @Inject(OrgService) private readonly org: OrgService,
     @Inject(ENV) env: Env,
   ) {
-    this.dataKey = Buffer.from(env.DATA_ENCRYPTION_KEY, 'base64');
+    this.dataKey = keyringFromEnv(env);
   }
 
   // ---------- payment terms ----------
@@ -405,6 +405,15 @@ export class SupplierService {
       });
       return { ...masked, approvalRequestId: req.id };
     });
+  }
+
+  /** M5: the bank details being verified (ciphertext changes whenever the account number is re-entered). */
+  async bankApprovalState(bankAccountId: string) {
+    return this.db.one(
+      `SELECT supplier_id, bank_name, account_name, account_no_enc, account_no_last4, swift_bic, iban_enc, currency
+       FROM src.supplier_bank_account WHERE id = $1`,
+      [bankAccountId],
+    );
   }
 
   /** `bank-account/verify`: the second person approves the pending change (maker-checker enforced by wf). */

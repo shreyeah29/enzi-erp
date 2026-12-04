@@ -781,6 +781,32 @@ export class PoService {
     });
   }
 
+  /** M5: what the PO approver approves: supplier, terms, dates and every line's item, quantity and price. */
+  async approvalState(id: string) {
+    return {
+      header: await this.db.one(
+        `SELECT supplier_id, legal_entity_id, po_type, currency, incoterm, ship_to_location_id, payment_term_id,
+                ex_factory_date, total_amount, revision_no
+         FROM src.purchase_order WHERE id = $1`,
+        [id],
+      ),
+      lines: await this.db.query(
+        `SELECT id, line_no, sku_id, style_colour_id, material_id, qty_ordered, uom, unit_price, ex_factory_date
+         FROM src.po_line WHERE po_id = $1 ORDER BY line_no`,
+        [id],
+      ),
+    };
+  }
+
+  /** M5: a revision is approved against the PO as it stood when the revision was requested. */
+  async revisionApprovalState(revisionId: string) {
+    const rev = await this.db.one<{ po_id: string; change_type: string; before: unknown; after: unknown }>(
+      `SELECT po_id, change_type, before, after FROM src.po_revision WHERE id = $1`,
+      [revisionId],
+    );
+    return rev ? { rev, po: await this.approvalState(rev.po_id) } : null;
+  }
+
   private async assignTechPacks(lines: PoLineRow[]) {
     if (!this.techPackResolver) return; // [ASM] DEV not live yet: tech pack check activates when it registers
     const missing: string[] = [];
