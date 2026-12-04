@@ -15,3 +15,4 @@ export {
 export { ListPage, PageHeader } from './ListPage.js';
 export { describeError, notifyError, notifySuccess } from './notify.js';
 export { StatusBadge } from './StatusBadge.js';
+export { BackButton, ErrorAlert, InfoGrid, MaskedValue, QueryState, Section, useAction } from './detail.js';

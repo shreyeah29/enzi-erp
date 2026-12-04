@@ -242,6 +242,110 @@ export interface PurchaseOrderDetail extends PurchaseOrder {
   revisions: { id: string; revisionNo: number; status: string; createdAt: string }[];
 }
 
+export type SupplierStatus = 'prospect' | 'approved' | 'blocked' | 'inactive';
+export const SUPPLIER_TYPES = [
+  'factory',
+  'mill',
+  'trim_supplier',
+  'forwarder',
+  'carrier',
+  'customs_broker',
+  'courier',
+  'service',
+] as const;
+export interface Supplier extends Std {
+  supplierCode: string;
+  legalName: string;
+  supplierType: (typeof SUPPLIER_TYPES)[number];
+  countryCode: string;
+  currency: string;
+  paymentTermId: string | null;
+  paymentTermCode?: string | null;
+  taxId: string | null;
+  defaultIncoterm: string | null;
+  sourcingModelDefault: string | null;
+  email: string | null;
+  status: SupplierStatus;
+  legacyCapture: boolean;
+}
+/** Masked bank account (account number and IBAN show the last 4 digits only). */
+export interface SupplierBankMasked {
+  id: string;
+  supplierId: string;
+  bankName: string;
+  accountName: string | null;
+  accountNoMasked: string;
+  swiftBic: string | null;
+  ibanMasked: string | null;
+  currency: string;
+  status: 'active' | 'pending_verification' | string;
+  requestedBy: string | null;
+  approvalRequestId: string | null;
+  verifiedBy: string | null;
+  verifiedAt: string | null;
+}
+export interface SupplierBankRevealed extends SupplierBankMasked {
+  accountNo: string;
+  iban: string | null;
+}
+export interface SupplierBank {
+  active: SupplierBankMasked | null;
+  pending: SupplierBankMasked | null;
+}
+export interface SupplierSite extends Std {
+  supplierId: string;
+  name: string;
+  addressLine1: string | null;
+  addressLine2: string | null;
+  city: string | null;
+  postalCode: string | null;
+  countryCode: string;
+  locationId: string | null;
+  status: string;
+}
+export interface SupplierContact extends Std {
+  supplierId: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  role: string | null;
+  isPrimary: boolean;
+}
+export interface SupplierDetail extends Supplier {
+  sites: SupplierSite[];
+  contacts: SupplierContact[];
+  sourcingModels: { id: string; styleId: string; sourcingModel: string }[];
+  bankAccount: SupplierBank;
+}
+export interface PaymentTerm extends Std {
+  code: string;
+  description: string;
+  lines: { seq: number; percent: string; trigger: string; daysAfter: number }[];
+}
+
+export type ContractStatus = 'draft' | 'active' | 'expired' | 'terminated';
+export interface Contract extends Std {
+  supplierId: string;
+  contractNo: string;
+  startDate: string;
+  endDate: string;
+  ownerUserId: string;
+  penaltyBasis: 'per_day' | 'per_week' | 'none';
+  penaltyRatePct: string | null;
+  penaltyCapPct: string | null;
+  graceDays: number;
+  qualityClauses: string | null;
+  termsFileId: string | null;
+  status: ContractStatus;
+  reminderSentAt: string | null;
+  supplierCode?: string;
+  supplierName?: string;
+  daysToEnd?: number;
+}
+export interface ContractDetail extends Contract {
+  allowedActions: ('activate' | 'expire' | 'terminate')[];
+}
+
 // ---------------------------------------------------------------- DEV
 
 export interface TechPack extends Std {

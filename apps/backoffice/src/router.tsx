@@ -29,6 +29,7 @@ import { CurrenciesPage, NumberSeriesPage, ReasonCodesPage, UomsPage } from './f
 import { MaterialsPage } from './features/pim/MaterialsPage.js';
 import { PriceChangesPage } from './features/pim/PriceChangesPage.js';
 import { StyleDetailPage, StylesPage } from './features/pim/StylesPages.js';
+import { MODULE_ROUTES } from './features/routes.js';
 import { PurchaseOrderDetailPage, PurchaseOrdersPage } from './features/src/PurchaseOrdersPages.js';
 import { AppLayout } from './shell/AppLayout.js';
 import { LATER_ITEMS } from './shell/nav.js';
@@ -100,7 +101,8 @@ const routeTree = rootRoute.addChildren([
   page('/admin/devices', DevicesPage, 'iam.device.manage'),
   page('/admin/audit-log', AuditLogPage, 'audit.log.view'),
   page('/admin/integration', IntegrationPage, 'intg.admin'),
-  ...LATER_ITEMS.map(({ group, item }) =>
+  ...MODULE_ROUTES.map((r) => page(r.path, r.component, r.permission)),
+  ...LATER_ITEMS.filter(({ item }) => !MODULE_ROUTES.some((r) => r.path === item.to)).map(({ group, item }) =>
     page(item.to, () => <ComingSoon title={item.label} description={group} />),
   ),
 ]);

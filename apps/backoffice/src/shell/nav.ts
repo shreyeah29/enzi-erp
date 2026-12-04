@@ -7,6 +7,8 @@ export interface NavItem {
   label: string;
   to: string;
   permission?: string;
+  /** Shown when the user holds any of these (for pages whose API accepts alternative permissions). */
+  anyOf?: string[];
   later?: boolean;
 }
 
@@ -55,34 +57,61 @@ export const NAV: NavGroup[] = [
     label: 'Sourcing',
     icon: 'sourcing',
     items: [
-      later('Suppliers', '/sourcing/suppliers'),
-      later('Contracts', '/sourcing/contracts'),
+      { label: 'Suppliers', to: '/sourcing/suppliers', permission: 'src.supplier.view' },
+      { label: 'Contracts', to: '/sourcing/contracts', permission: 'src.supplier.view' },
       { label: 'Purchase orders', to: '/sourcing/purchase-orders', permission: 'src.po.view' },
     ],
   },
-  { label: 'Quality', icon: 'quality', items: [later('Inspections', '/quality/inspections')] },
-  { label: 'Production', icon: 'production', items: [later('Production orders', '/production/orders')] },
+  {
+    label: 'Quality',
+    icon: 'quality',
+    items: [
+      { label: 'Inspections', to: '/quality/inspections', permission: 'qa.inspection.view' },
+      { label: 'Sampling plans', to: '/quality/sampling-plans', permission: 'qa.setup.view' },
+    ],
+  },
+  {
+    label: 'Production',
+    icon: 'production',
+    items: [
+      { label: 'Status board', to: '/production/board', permission: 'prd.view' },
+      { label: 'Delays', to: '/production/delays', permission: 'prd.view' },
+    ],
+  },
   {
     label: 'Logistics',
     icon: 'logistics',
     items: [
-      later('Shipments', '/logistics/shipments'),
-      later('Customs', '/logistics/customs'),
-      later('Landed cost', '/logistics/landed-cost'),
+      { label: 'Shipments', to: '/logistics/shipments', permission: 'lgx.shipment.view' },
+      { label: 'Landed cost', to: '/logistics/landed-cost', permission: 'lgx.shipment.view' },
+      { label: 'Discrepancies', to: '/logistics/discrepancies', permission: 'lgx.shipment.view' },
     ],
   },
   {
     label: 'Inventory',
     icon: 'inventory',
     items: [
-      later('Stock', '/inventory/stock'),
-      later('Transfers', '/inventory/transfers'),
-      later('Counts', '/inventory/counts'),
-      later('Adjustments', '/inventory/adjustments'),
-      later('Replenishment', '/inventory/replenishment'),
+      { label: 'Stock', to: '/inventory/stock', permission: 'inv.stock.view' },
+      { label: 'Movements', to: '/inventory/movements', permission: 'inv.stock.view' },
+      { label: 'Transfers', to: '/inventory/transfers', permission: 'inv.transfer.view' },
+      { label: 'Counts', to: '/inventory/counts', permission: 'inv.count.view' },
+      { label: 'Adjustments', to: '/inventory/adjustments', permission: 'inv.adjustment.view' },
+      { label: 'Replenishment', to: '/inventory/replenishment', permission: 'rpl.view' },
+      { label: 'Stock norms', to: '/inventory/stock-norms', permission: 'rpl.view' },
+      { label: 'Allocation plans', to: '/inventory/allocation-plans', permission: 'rpl.view' },
     ],
   },
-  { label: 'Warehouse', icon: 'warehouse', items: [later('Warehouse tasks', '/warehouse/tasks')] },
+  {
+    label: 'Warehouse',
+    icon: 'warehouse',
+    items: [
+      { label: 'Receipts', to: '/warehouse/receipts', permission: 'wms.receipt.view' },
+      { label: 'Putaway', to: '/warehouse/putaway', permission: 'wms.putaway.execute' },
+      { label: 'Pick lists', to: '/warehouse/picks', permission: 'wms.pick.view' },
+      { label: 'Packages', to: '/warehouse/packages', permission: 'wms.pick.view' },
+      { label: 'Manifests', to: '/warehouse/manifests', permission: 'wms.pick.view' },
+    ],
+  },
   { label: 'Stores / POS', icon: 'stores', items: [later('Store operations', '/stores/operations')] },
   {
     label: 'Online',
@@ -93,9 +122,15 @@ export const NAV: NavGroup[] = [
     label: 'Customers',
     icon: 'customers',
     items: [
-      later('Customers', '/customers/list'),
-      later('Membership', '/customers/membership'),
-      later('Customer service', '/customers/cases'),
+      { label: 'Customers', to: '/customers/list', permission: 'crm.customer.view' },
+      { label: 'Membership', to: '/customers/membership', permission: 'crm.member.view' },
+      { label: 'Points adjustments', to: '/customers/adjustments', permission: 'crm.member.view' },
+      {
+        label: 'Deletion requests',
+        to: '/customers/deletion-requests',
+        permission: 'crm.privacy.deletion.manage',
+      },
+      { label: 'Customer service', to: '/customers/cases', permission: 'cs.case.view' },
     ],
   },
   {
@@ -103,16 +138,27 @@ export const NAV: NavGroup[] = [
     icon: 'finance',
     items: [
       { label: 'Fiscal periods', to: '/finance/fiscal-periods', permission: 'org.legal_entity.view' },
-      later('Accounts payable', '/finance/ap'),
-      later('Payments', '/finance/payments'),
-      later('General ledger', '/finance/gl'),
+      { label: 'Chart of accounts', to: '/finance/accounts', permission: 'fin.gl.view' },
+      { label: 'Journals', to: '/finance/journals', permission: 'fin.gl.view' },
+      { label: 'Supplier invoices', to: '/finance/supplier-invoices', permission: 'fin.ap.view' },
+      { label: 'Payment runs', to: '/finance/payment-runs', permission: 'fin.ap.view' },
+      { label: 'Intercompany', to: '/finance/intercompany', permission: 'fin.ic.view' },
+      { label: 'Trial balance', to: '/finance/trial-balance', permission: 'fin.report.view' },
+      { label: 'AP ageing', to: '/finance/ap-ageing', permission: 'fin.report.view' },
+      { label: 'Period close', to: '/finance/period-close', permission: 'fin.gl.view' },
       later('Tax', '/finance/tax'),
     ],
   },
   {
     label: 'People (HR)',
     icon: 'people',
-    items: [later('Employees', '/people/employees'), later('Payroll', '/people/payroll')],
+    items: [
+      { label: 'Employees', to: '/people/employees', permission: 'hr.employee.view' },
+      { label: 'Trips', to: '/people/trips', permission: 'hr.trip.view' },
+      { label: 'Expense claims', to: '/people/claims', permission: 'hr.expense.view' },
+      { label: 'Attendance', to: '/people/attendance', permission: 'hr.attendance.view' },
+      { label: 'Payroll', to: '/people/payroll', anyOf: ['hr.payroll.manage', 'hr.compensation.view'] },
+    ],
   },
   { label: 'Reports', icon: 'reports', items: [later('Reports', '/reports')] },
   {
@@ -147,7 +193,10 @@ export function visibleNav(
   nav: NavGroup[] = NAV,
 ): NavGroup[] {
   return nav
-    .map((g) => ({ ...g, items: g.items.filter((i) => can(i.permission)) }))
+    .map((g) => ({
+      ...g,
+      items: g.items.filter((i) => can(i.permission) && (!i.anyOf || i.anyOf.some((p) => can(p)))),
+    }))
     .filter((g) => g.items.length > 0);
 }
 

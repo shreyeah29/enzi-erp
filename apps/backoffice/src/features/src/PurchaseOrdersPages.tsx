@@ -27,6 +27,7 @@ import {
   formatNumber,
   humanize,
   ListPage,
+  notifyError,
   notifySuccess,
   PageHeader,
   StatusBadge,
@@ -34,6 +35,9 @@ import {
 } from '../../components/index.js';
 import { SizeColourMatrix } from '../../components/SizeColourMatrix.js';
 import { useInvalidate } from '../org/hooks.js';
+
+/** Statuses in which the price of an approved PO line may still change (po.service AMENDABLE). */
+const AMENDABLE = ['approved', 'issued', 'in_production', 'partially_shipped'];
 
 const PO_STATUSES = [
   'draft',
@@ -49,6 +53,7 @@ const PO_STATUSES = [
 
 export function PurchaseOrdersPage() {
   const api = useApi();
+  const { can } = useAuth();
   const navigate = useNavigate();
   const [status, setStatus] = useState<string | null>(null);
   const [poType, setPoType] = useState<string | null>(null);
@@ -89,6 +94,13 @@ export function PurchaseOrdersPage() {
       columns={columns}
       rowKey={(r) => r.id}
       onRowClick={(r) => void navigate({ to: '/sourcing/purchase-orders/$id', params: { id: r.id } })}
+      actions={
+        can('src.po.create') && (
+          <Button size="xs" component={Link} to="/sourcing/purchase-orders/new">
+            New PO
+          </Button>
+        )
+      }
       filters={
         <>
           <TextInput
@@ -150,6 +162,7 @@ export function PurchaseOrderDetailPage() {
   const confirm = useConfirm();
   const invalidate = useInvalidate();
   const [cancelling, setCancelling] = useState(false);
+  const [editLine, setEditLine] = useState<PoLine | null>(null);
   const q = useQuery({ queryKey: ['src', 'po', id], queryFn: () => api.src.purchaseOrder(id) });
   const action = useMutation({
     mutationFn: (a: 'submit' | 'issue') => api.src.poAction(id, a),
@@ -168,6 +181,48 @@ export function PurchaseOrderDetailPage() {
   }
   const po = q.data;
   const allowed = new Set(po.allowedActions);
+  // Draft lines are edited directly (src.po.create); after approval only the unit price changes here, which
+  // needs src.po.price.change (AC-08). Quantities and dates of approved POs change through an amendment.
+  const isDraft = po.status === 'draft';
+  const canEditQty = isDraft && can('src.po.create');
+  const canEditPrice = (isDraft || AMENDABLE.includes(po.status)) && can('src.po.price.change');
+  const lineActions =
+    canEditQty || canEditPrice
+      ? (l: PoLine) => (
+          <>
+            <Button size="compact-xs" variant="subtle" onClick={() => setEditLine(l)}>
+              Edit
+            </Button>
+            {canEditQty && (
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                color="red"
+                onClick={async () => {
+                  if (
+                    await confirm({
+                      title: `Delete line ${l.lineNo}?`,
+                      message: 'The line is removed from the draft PO.',
+                      confirmLabel: 'Delete',
+                      danger: true,
+                    })
+                  ) {
+                    try {
+                      await api.src.deletePoLine(po.id, l.id);
+                      notifySuccess(`Line ${l.lineNo} deleted.`);
+                    } catch (e) {
+                      notifyError(e);
+                    }
+                    await invalidate(['src']);
+                  }
+                }}
+              >
+                Delete
+              </Button>
+            )}
+          </>
+        )
+      : undefined;
   const lineColumns: Column<PoLine>[] = [
     { key: 'lineNo', header: '#', align: 'right' },
     {
@@ -274,6 +329,36 @@ export function PurchaseOrderDetailPage() {
         columns={lineColumns}
         rowKey={(l) => l.id}
         searchable={false}
+        rowActions={lineActions}
+      />
+      <FormDrawer
+        opened={editLine !== null}
+        onClose={() => setEditLine(null)}
+        title={`Edit line ${editLine?.lineNo ?? ''}`}
+        fields={[
+          { name: 'qtyOrdered', label: 'Quantity', kind: 'number', min: 0, hidden: () => !canEditQty },
+          { name: 'exFactoryDate', label: 'Ex-factory date', kind: 'date', hidden: () => !canEditQty },
+          { name: 'unitPrice', label: 'Unit price', kind: 'number', min: 0, hidden: () => !canEditPrice },
+        ]}
+        initialValues={{
+          qtyOrdered: editLine ? Number(editLine.qtyOrdered) : '',
+          exFactoryDate: editLine?.exFactoryDate ?? '',
+          unitPrice: editLine ? Number(editLine.unitPrice) : '',
+        }}
+        onSubmit={async (v) => {
+          if (!editLine) return;
+          const body: Record<string, string> = {};
+          if (v.qtyOrdered !== undefined && Number(v.qtyOrdered) !== Number(editLine.qtyOrdered))
+            body.qtyOrdered = String(v.qtyOrdered);
+          if (v.exFactoryDate && v.exFactoryDate !== editLine.exFactoryDate)
+            body.exFactoryDate = String(v.exFactoryDate);
+          if (v.unitPrice !== undefined && Number(v.unitPrice) !== Number(editLine.unitPrice))
+            body.unitPrice = String(v.unitPrice);
+          if (!Object.keys(body).length) return;
+          await api.src.updatePoLine(po.id, editLine.id, body);
+          notifySuccess(`Line ${editLine.lineNo} saved.`);
+          await invalidate(['src']);
+        }}
       />
       {po.notes && (
         <Text fz="sm" c="dimmed">

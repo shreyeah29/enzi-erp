@@ -29,17 +29,28 @@ describe('visibleNav', () => {
     expect(labels).toContain('Approvals');
     expect(labels).not.toContain('Admin');
     expect(labels).not.toContain('Organisation');
-    // Placeholders for later modules are always shown.
-    expect(labels).toEqual(
-      expect.arrayContaining(['Product (PIM)', 'Sourcing', 'Inventory', 'Customers', 'People (HR)']),
-    );
-    // Finance keeps its placeholders but drops Fiscal periods without org.legal_entity.view.
+    // Groups holding a placeholder stay visible; groups of delivered modules need a permission.
+    expect(labels).toEqual(expect.arrayContaining(['Product (PIM)', 'Finance', 'Reports']));
+    expect(labels).not.toContain('Inventory');
+    expect(labels).not.toContain('People (HR)');
+    // Finance keeps its Tax placeholder but drops permission-gated items.
     const finance = groups.find((g) => g.label === 'Finance')!;
-    expect(finance.items.map((i) => i.label)).not.toContain('Fiscal periods');
+    expect(finance.items.map((i) => i.label)).toEqual(['Tax']);
+  });
+
+  it('shows an any-of item when the user holds one of its permissions', () => {
+    const payroll = (perms: string[]) =>
+      visibleNav((p) => !p || perms.includes(p))
+        .find((g) => g.label === 'People (HR)')
+        ?.items.some((i) => i.label === 'Payroll') ?? false;
+    expect(payroll([])).toBe(false);
+    expect(payroll(['hr.compensation.view'])).toBe(true);
+    expect(payroll(['hr.payroll.manage'])).toBe(true);
   });
 
   it('every real item names a permission', () => {
-    for (const g of NAV) for (const i of g.items) if (!i.later) expect(i.permission, i.to).toBeTruthy();
+    for (const g of NAV)
+      for (const i of g.items) if (!i.later) expect(i.permission ?? i.anyOf?.[0], i.to).toBeTruthy();
   });
 });
 
@@ -70,7 +81,7 @@ describe('permission-aware navigation', () => {
 
   it('shows the coming-later page for placeholder modules', async () => {
     signedInAs([]);
-    renderApp('/sourcing/contracts', { signedIn: true });
+    renderApp('/finance/tax', { signedIn: true });
     expect(await screen.findByText('Coming in a later milestone')).toBeTruthy();
   });
 });

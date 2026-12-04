@@ -151,6 +151,41 @@ export function endpoints(api: ApiClient) {
         api.post<M.PurchaseOrderDetail>(`/admin/src/purchase-orders/${id}/${action}`),
       cancelPo: (id: string, b: { reasonCode: string; note?: string }) =>
         api.post<M.PurchaseOrderDetail>(`/admin/src/purchase-orders/${id}/cancel`, b),
+      createPo: (b: Body) => api.post<M.PurchaseOrderDetail>('/admin/src/purchase-orders', b),
+      addPoLines: (id: string, b: Body) =>
+        api.post<M.PurchaseOrderDetail>(`/admin/src/purchase-orders/${id}/lines`, b),
+      updatePoLine: (id: string, lineId: string, b: Body) =>
+        api.patch<M.PurchaseOrderDetail>(`/admin/src/purchase-orders/${id}/lines/${lineId}`, b),
+      deletePoLine: (id: string, lineId: string) =>
+        api.delete<M.PurchaseOrderDetail>(`/admin/src/purchase-orders/${id}/lines/${lineId}`),
+      paymentTerms: () => api.get<M.PaymentTerm[]>('/admin/src/payment-terms'),
+      suppliers: (q: Query = {}) => api.get<M.Supplier[]>('/admin/src/suppliers', { query: q }),
+      supplier: (id: string) => api.get<M.SupplierDetail>(`/admin/src/suppliers/${id}`),
+      createSupplier: (b: Body) => api.post<M.Supplier>('/admin/src/suppliers', b),
+      updateSupplier: (id: string, b: Body, rowVersion: number) =>
+        api.patch<M.Supplier>(`/admin/src/suppliers/${id}`, b, { ifMatch: rowVersion }),
+      addSupplierSite: (id: string, b: Body) =>
+        api.post<M.SupplierSite>(`/admin/src/suppliers/${id}/sites`, b),
+      addSupplierContact: (id: string, b: Body) =>
+        api.post<M.SupplierContact>(`/admin/src/suppliers/${id}/contacts`, b),
+      revealSupplierBank: (id: string) =>
+        api.get<M.SupplierBankRevealed>(`/admin/src/suppliers/${id}/bank-account`, {
+          query: { reveal: 'true' },
+        }),
+      requestBankChange: (id: string, b: Body) =>
+        api.request<M.SupplierBankMasked>('PUT', `/admin/src/suppliers/${id}/bank-account`, { body: b }),
+      verifyBankChange: (id: string, comment?: string) =>
+        api.post<M.SupplierBank>(
+          `/admin/src/suppliers/${id}/bank-account/verify`,
+          comment ? { comment } : {},
+        ),
+      contracts: (q: Query = {}) => api.get<M.Contract[]>('/admin/src/contracts', { query: q }),
+      contract: (id: string) => api.get<M.ContractDetail>(`/admin/src/contracts/${id}`),
+      createContract: (b: Body) => api.post<M.Contract>('/admin/src/contracts', b),
+      updateContract: (id: string, b: Body, rowVersion: number) =>
+        api.patch<M.Contract>(`/admin/src/contracts/${id}`, b, { ifMatch: rowVersion }),
+      contractAction: (id: string, action: 'activate' | 'terminate') =>
+        api.post<M.Contract>(`/admin/src/contracts/${id}/${action}`),
     },
     dev: {
       techPacks: (q: Query = {}) => api.get<M.TechPack[]>('/admin/dev/tech-packs', { query: q }),
