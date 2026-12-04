@@ -14,7 +14,7 @@ let loyalty: LoyaltyService;
 
 const doc = (type = 'pos.sale') => ({ type, id: uuidv7() });
 
-async function rule(u: U, n: number) {
+async function rule(u: U, n: number, maxRedeemPctOfBill = '50') {
   await h
     .http()
     .post('/api/v1/admin/crm/programme-rules')
@@ -22,7 +22,7 @@ async function rule(u: U, n: number) {
     .send({
       earnPointsPerInr: '0.01',
       redeemInrPerPoint: '1',
-      maxRedeemPctOfBill: '50',
+      maxRedeemPctOfBill,
       expiryMonths: 12,
       expiryReminderDays: 30,
       foundingMemberLimitN: n,
@@ -46,7 +46,11 @@ beforeAll(async () => {
   loyalty = h.app.get(LoyaltyService);
   await rule(crmA, 0); // known values for the points tests: 1 point per ₹100, ₹1 per point, no founding tier
 });
-afterAll(() => h.stop());
+afterAll(async () => {
+  // Leave the programme as seeded (0016: max 20% of a bill, founding N = 1000) for other test files.
+  await rule(crmA, 1000, '20');
+  await h.stop();
+});
 
 describe('CRM membership (AC-41)', () => {
   it('AC-41 enrols a member in store by phone + OTP, once per phone, within the store scope', async () => {

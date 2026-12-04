@@ -237,6 +237,7 @@ describe('W7 retail sale: effects on stock, loyalty and events', () => {
   });
 
   it('redeems points with an OTP as a split tender with cash (change and rounding)', async () => {
+    await h.drainEvents(); // earlier sales' points must land before the balance is read
     const balance = (await loyalty.summary(customerId)).points!.points;
     expect(balance).toBeGreaterThanOrEqual(10);
     const saleId = await cart(h, w, sessionId);
