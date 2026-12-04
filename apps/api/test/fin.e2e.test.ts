@@ -247,8 +247,10 @@ describe('FIN chart of accounts and posting rules', () => {
       ['employee_payable', '0.0000', '4200.5000'],
     ]);
     const parked = await h.db.query<{ id: string; status: string; error_code: string }>(
-      `SELECT id, status, error_code FROM fin.unposted_event WHERE legal_entity_id = $1`,
-      [fx.legalEntities.third],
+      `SELECT u.id, u.status, u.error_code FROM fin.unposted_event u
+         JOIN intg.outbox_event o ON o.id = u.event_id
+        WHERE u.legal_entity_id = $1 AND o.aggregate_id = $2`,
+      [fx.legalEntities.third, claimThird],
     );
     expect(parked[0]).toMatchObject({ status: 'pending', error_code: 'FIN_POSTING_RULES_MISSING' });
     await seedChart(h, fc, fx.legalEntities.third);

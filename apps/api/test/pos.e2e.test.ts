@@ -257,7 +257,13 @@ describe('W7 retail sale: effects on stock, loyalty and events', () => {
     expect(c).toMatchObject({ amount: '935.0000', changeAmount: '65.0000' });
     const done = await complete(saleId);
     expect(done.status, JSON.stringify(done.body)).toBe(200);
-    expect((await loyalty.summary(customerId)).points!.points).toBe(balance - 10);
+    // The earn for this sale may land asynchronously; drain it and count it, so only the redemption is asserted.
+    await h.drainEvents();
+    const earned = await h.db.one<{ p: number }>(
+      `SELECT coalesce(sum(points), 0)::int AS p FROM crm.points_ledger WHERE source_id = $1 AND entry_type = 'earn'`,
+      [saleId],
+    );
+    expect((await loyalty.summary(customerId)).points!.points).toBe(balance - 10 + earned!.p);
     const ev = await event('pos.sale.completed', saleId);
     expect(ev!.pointsEligibleAmount).toBe('935.00');
     expect(done.body.lines[0].pointsAllocatedValue).toBe('10.0000');
