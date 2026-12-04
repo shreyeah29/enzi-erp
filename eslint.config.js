@@ -34,6 +34,14 @@ export default tseslint.config(
   { files: ['apps/field/public/sw.js'], languageOptions: { globals: { ...globals.serviceworker } } },
   { files: ['apps/store/**/*.{ts,tsx}'], languageOptions: { globals: { ...globals.browser } } },
   { files: ['apps/store/public/sw.js'], languageOptions: { globals: { ...globals.serviceworker } } },
+  // k6 load scripts run in k6's JavaScript runtime, not Node; the perf seed and runners are CLI tools.
+  {
+    files: ['perf/**/*.js'],
+    languageOptions: {
+      globals: { __ENV: 'readonly', __VU: 'readonly', __ITER: 'readonly', open: 'readonly' },
+    },
+  },
+  { files: ['perf/**/*.{ts,js,mjs}'], rules: { 'no-console': 'off' } },
   // Process entry points and CLI tools may print to stdout.
   { files: ['apps/api/src/main.ts', 'tools/**/*.mjs'], rules: { 'no-console': 'off' } },
   // Nest resolves constructor injections from emitted metadata, so those imports must stay value imports.
