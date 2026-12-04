@@ -1,0 +1,75 @@
+import { Inject, Module, type OnModuleInit } from '@nestjs/common';
+import { Scheduler } from '../../platform/jobs/scheduler.js';
+import { EventBus, type OutboxEvent } from '../../platform/outbox/event-bus.js';
+import { ApprovalService } from '../../platform/wf/approval.service.js';
+import { PimModule } from '../pim/index.js';
+import { ContractService } from './contract.service.js';
+import { PO_SUBJECT, PoService, REVISION_SUBJECT } from './po.service.js';
+import { SrcController } from './src.controller.js';
+import { BANK_SUBJECT, SupplierService } from './supplier.service.js';
+
+interface QtyLine {
+  poLineId?: string;
+  qty?: string | number;
+}
+
+/** Lines from a QA / LGX event: either `{poLineId, qty}` or `{lines: [{poLineId, qty}]}` (spec §8.4). */
+function eventLines(p: Record<string, unknown>): { poLineId: string; qty: string }[] {
+  const raw = (Array.isArray(p.lines) ? (p.lines as QtyLine[]) : [p as QtyLine]).filter(
+    (l) => l.poLineId && l.qty !== undefined,
+  );
+  return raw.map((l) => ({ poLineId: l.poLineId!, qty: String(l.qty) }));
+}
+
+/** SRC: Sourcing & Purchasing (spec §4.4). Suppliers, payment terms, contracts and purchase orders. */
+@Module({
+  imports: [PimModule],
+  controllers: [SrcController],
+  providers: [SupplierService, ContractService, PoService],
+  exports: [SupplierService, ContractService, PoService],
+})
+export class SrcModule implements OnModuleInit {
+  constructor(
+    @Inject(Scheduler) private readonly scheduler: Scheduler,
+    @Inject(EventBus) private readonly bus: EventBus,
+    @Inject(ApprovalService) private readonly approvals: ApprovalService,
+    @Inject(SupplierService) private readonly suppliers: SupplierService,
+    @Inject(ContractService) private readonly contracts: ContractService,
+    @Inject(PoService) private readonly pos: PoService,
+  ) {}
+
+  onModuleInit() {
+    this.approvals.registerHandler(PO_SUBJECT, {
+      onApproved: (o) => this.pos.onPoApproved(o),
+      onRejected: (o) => this.pos.onPoRejected(o),
+    });
+    this.approvals.registerHandler(REVISION_SUBJECT, {
+      onApproved: (o) => this.pos.onRevisionApproved(o),
+      onRejected: (o) => this.pos.onRevisionRejected(o),
+    });
+    this.approvals.registerHandler(BANK_SUBJECT, {
+      onApproved: (o) => this.suppliers.onBankApproved(o),
+      onRejected: (o) => this.suppliers.onBankRejected(o),
+    });
+
+    // AC-09: daily reminder 60 days before a contract ends; also expires contracts past their end date.
+    this.scheduler.register({
+      code: 'src.contract_expiry_reminder',
+      dailyAt: '07:00',
+      run: async () => this.contracts.sendExpiryReminders(),
+    });
+
+    // QA releases quantity per PO line after a passed final inspection (§6.3).
+    this.bus.subscribe('qa.lot.released', 'src.record_released', async (e: OutboxEvent) => {
+      const sourceId = (e.payload.lotId as string | undefined) ?? e.id;
+      for (const l of eventLines(e.payload))
+        await this.pos.recordReleased(l.poLineId, l.qty, { type: 'qa.lot', id: sourceId });
+    });
+    // LGX shipment departure updates shipped quantities (AC-14 is checked again here).
+    this.bus.subscribe('lgx.shipment.departed', 'src.record_shipped', async (e: OutboxEvent) => {
+      const sourceId = (e.payload.shipmentId as string | undefined) ?? e.aggregateId;
+      for (const l of eventLines(e.payload))
+        await this.pos.recordShipped(l.poLineId, l.qty, { type: 'lgx.shipment', id: sourceId });
+    });
+  }
+}

@@ -3,5 +3,6 @@ import { DevModule } from './dev/index.js';
 import { FinModule } from './fin/index.js';
 import { HrModule } from './hr/index.js';
 import { PimModule } from './pim/index.js';
+import { SrcModule } from './src/index.js';
 
-export const BUSINESS_MODULES = [CtlModule, DevModule, FinModule, HrModule, PimModule];
+export const BUSINESS_MODULES = [CtlModule, DevModule, FinModule, HrModule, PimModule, SrcModule];

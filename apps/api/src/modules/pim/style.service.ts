@@ -523,6 +523,45 @@ export class StyleService {
     );
   }
 
+  /** Style colours with their bulk approval and SKUs per size (used by SRC for PO size-matrix entry, AC-07). */
+  async styleColourInfo(styleColourIds: string[]) {
+    const cols = await this.db.query<{ id: string }>(
+      `SELECT x.id, x.code, x.style_id, x.bulk_approved, x.status, x.first_po_approved_at, s.style_code, s.name AS style_name,
+         s.status AS style_status, co.code AS colour_code, co.name AS colour_name
+       FROM pim.style_colour x JOIN pim.style s ON s.id = x.style_id JOIN pim.colour co ON co.id = x.colour_id
+       WHERE x.id = ANY($1::uuid[])`,
+      [styleColourIds],
+    );
+    const skus = await this.db.query<{ style_colour_id: string }>(
+      `SELECT k.id, k.style_colour_id, k.sku_code, k.status, k.size_id, z.code AS size_code, z.sort_order
+       FROM pim.sku k JOIN pim.size z ON z.id = k.size_id WHERE k.style_colour_id = ANY($1::uuid[]) ORDER BY z.sort_order`,
+      [styleColourIds],
+    );
+    return cols.map((c) => ({
+      ...toApi<{
+        id: string;
+        code: string;
+        styleId: string;
+        bulkApproved: boolean;
+        status: string;
+        firstPoApprovedAt: string | null;
+        styleCode: string;
+        styleName: string;
+        styleStatus: string;
+        colourCode: string;
+        colourName: string;
+      }>(c),
+      skus: toApiAll<{
+        id: string;
+        skuCode: string;
+        status: string;
+        sizeId: string;
+        sizeCode: string;
+        sortOrder: number;
+      }>(skus.filter((k) => k.style_colour_id === c.id)),
+    }));
+  }
+
   async skuByBarcode(value: string) {
     const r = await this.db.one<{ sku_id: string }>(`SELECT sku_id FROM pim.barcode WHERE value = $1`, [
       value,
