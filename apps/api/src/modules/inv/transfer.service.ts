@@ -127,6 +127,25 @@ export class TransferService {
     };
   }
 
+  /**
+   * Open transfer quantities not yet in the stock ledger, for planning (RPL). `outbound`: draft or approved transfers
+   * from the given locations (picking already reserves stock, so it is excluded). `inbound`: draft, approved or
+   * picking transfers to the given locations (not yet dispatched, so not yet in transit).
+   */
+  async pendingQty(v: { skuIds: string[]; locationIds: string[]; direction: 'outbound' | 'inbound' }) {
+    if (!v.skuIds.length || !v.locationIds.length) return [];
+    const loc = v.direction === 'outbound' ? 't.from_location_id' : 't.to_location_id';
+    const statuses = v.direction === 'outbound' ? ['draft', 'approved'] : ['draft', 'approved', 'picking'];
+    const rows = await this.db.query<{ location_id: string; sku_id: string; qty: string }>(
+      `SELECT ${loc} AS location_id, l.sku_id, sum(l.qty_requested)::text AS qty
+       FROM inv.transfer_order t JOIN inv.transfer_order_line l ON l.transfer_id = t.id
+       WHERE ${loc} = ANY($1::uuid[]) AND l.sku_id = ANY($2::uuid[]) AND t.status = ANY($3::text[])
+       GROUP BY ${loc}, l.sku_id`,
+      [v.locationIds, v.skuIds, statuses],
+    );
+    return rows.map((r) => ({ locationId: r.location_id, skuId: r.sku_id, qty: Number(r.qty) }));
+  }
+
   /** Create a draft transfer. Also used by RPL (replenishment runs) and allocation plans. */
   async create(v: S.TransferIn) {
     const from = await this.assertAt('inv.transfer.create', v.fromLocationId);

@@ -8,6 +8,7 @@ import { LgxModule } from './lgx/index.js';
 import { PimModule } from './pim/index.js';
 import { PrdModule } from './prd/index.js';
 import { QaModule } from './qa/index.js';
+import { RplModule } from './rpl/index.js';
 import { SrcModule } from './src/index.js';
 import { WmsModule } from './wms/index.js';
 
@@ -22,6 +23,7 @@ export const BUSINESS_MODULES = [
   PimModule,
   PrdModule,
   QaModule,
+  RplModule,
   SrcModule,
   WmsModule,
 ];

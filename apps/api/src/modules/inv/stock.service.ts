@@ -947,6 +947,37 @@ export class StockService {
   }
 
   /**
+   * Bulk stock positions for planning (RPL replenishment, similar items): per SKU and location, available on hand,
+   * reserved and in transit (all bins and owners). Locations default to every location holding the SKUs.
+   */
+  async positions(skuIds: string[], locationIds?: string[]) {
+    if (!skuIds.length) return [];
+    const rows = await this.db.query<{
+      sku_id: string;
+      location_id: string;
+      available: string;
+      reserved: string;
+      in_transit: string;
+    }>(
+      `SELECT sku_id, location_id,
+         coalesce(sum(qty_on_hand) FILTER (WHERE stock_status = 'available'), 0)::text AS available,
+         coalesce(sum(qty_reserved) FILTER (WHERE stock_status = 'available'), 0)::text AS reserved,
+         coalesce(sum(qty_on_hand) FILTER (WHERE stock_status = 'in_transit'), 0)::text AS in_transit
+       FROM inv.stock_balance WHERE sku_id = ANY($1::uuid[]) AND ($2::uuid[] IS NULL OR location_id = ANY($2::uuid[]))
+       GROUP BY sku_id, location_id`,
+      [skuIds, locationIds ?? null],
+    );
+    return rows.map((r) => ({
+      skuId: r.sku_id,
+      locationId: r.location_id,
+      available: Number(r.available),
+      reserved: Number(r.reserved),
+      free: Number(r.available) - Number(r.reserved),
+      inTransit: Number(r.in_transit),
+    }));
+  }
+
+  /**
    * Group stock enquiry (AC-30, DQ 8.8): one SKU at every store and warehouse of stock-holding entities.
    * Store staff see all locations, regardless of their own location scope.
    */

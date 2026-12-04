@@ -523,6 +523,20 @@ export class StyleService {
     );
   }
 
+  /** Active SKUs of one size code in a category subtree (RPL similar-item fallback, OD-47). */
+  async skusByCategoryAndSize(categoryId: string, sizeCode: string, limit = 200) {
+    return toApiAll<{ id: string; skuCode: string; styleId: string; styleCode: string; styleName: string }>(
+      await this.db.query(
+        `SELECT k.id, k.sku_code, s.id AS style_id, s.style_code, s.name AS style_name, co.code AS colour_code, z.code AS size_code
+         FROM pim.sku k JOIN pim.style_colour x ON x.id = k.style_colour_id JOIN pim.style s ON s.id = x.style_id
+         JOIN pim.size z ON z.id = k.size_id JOIN pim.colour co ON co.id = x.colour_id JOIN pim.category c ON c.id = s.category_id
+         WHERE c.path <@ (SELECT path FROM pim.category WHERE id = $1) AND z.code = $2 AND k.status = 'active'
+         ORDER BY s.style_code, co.code LIMIT $3`,
+        [categoryId, sizeCode, limit],
+      ),
+    );
+  }
+
   /** Style colours with their bulk approval and SKUs per size (used by SRC for PO size-matrix entry, AC-07). */
   async styleColourInfo(styleColourIds: string[]) {
     const cols = await this.db.query<{ id: string }>(
