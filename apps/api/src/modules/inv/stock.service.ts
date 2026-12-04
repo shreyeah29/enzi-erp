@@ -165,6 +165,54 @@ export class StockService {
     return row!.id;
   }
 
+  /**
+   * WMS: the location's first active bin of a working type (quarantine, damaged, returns, dispatch), created with the
+   * type's name as its code on first use, so receipts always have somewhere to land.
+   */
+  async systemBin(
+    locationId: string,
+    binType: 'quarantine' | 'damaged' | 'returns' | 'dispatch',
+  ): Promise<string> {
+    const find = () =>
+      this.db.one<{ id: string }>(
+        `SELECT id FROM inv.storage_bin WHERE location_id = $1 AND bin_type = $2 AND status = 'active' ORDER BY code LIMIT 1`,
+        [locationId, binType],
+      );
+    const found = await find();
+    if (found) return found.id;
+    await this.defaultBin(locationId);
+    await this.db.query(
+      `INSERT INTO inv.storage_bin (id, location_id, code, bin_type) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+      [uuidv7(), locationId, binType.toUpperCase(), binType],
+    );
+    const row = await find();
+    if (!row) throw AppError.rule('INV_NO_SYSTEM_BIN', `No active ${binType} bin at this location`);
+    return row.id;
+  }
+
+  /** WMS / handheld: a bin by id or by its scanned code at a location. */
+  async bin(locationId: string, ref: { binId?: string | null; code?: string | null }) {
+    const b = ref.binId
+      ? await this.db.one<BinRow & { bin_type: string }>(`SELECT * FROM inv.storage_bin WHERE id = $1`, [
+          ref.binId,
+        ])
+      : await this.db.one<BinRow & { bin_type: string }>(
+          `SELECT * FROM inv.storage_bin WHERE location_id = $1 AND code = $2`,
+          [locationId, (ref.code ?? '').toUpperCase()],
+        );
+    if (!b || b.location_id !== locationId) throw AppError.notFound('Bin', ref.binId ?? ref.code ?? '');
+    return { id: b.id, code: b.code, binType: b.bin_type, status: b.status, isDefault: b.is_default };
+  }
+
+  /** WMS: the bins (and quantities) a reservation holds stock in, so pick tasks send pickers to the right bin. */
+  async reservationAllocations(reservationId: string) {
+    return this.db.query<{ binId: string; qty: number }>(
+      `SELECT b.bin_id AS "binId", a.qty FROM inv.reservation_allocation a JOIN inv.stock_balance b ON b.id = a.balance_id
+       JOIN inv.storage_bin sb ON sb.id = b.bin_id WHERE a.reservation_id = $1 ORDER BY sb.code`,
+      [reservationId],
+    );
+  }
+
   async listBins(locationId: string) {
     await this.defaultBin(locationId);
     return toApiAll(

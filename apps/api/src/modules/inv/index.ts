@@ -2,4 +2,5 @@
 export { InvModule } from './inv.module.js';
 export { StockService, type MovementInput, type PostedMovement, type ReserveInput } from './stock.service.js';
 export { TransferService } from './transfer.service.js';
+export { CountService } from './count.service.js';
 export { MOVEMENT_TYPES, STOCK_STATUSES, type MovementType, type StockStatus } from './stock-math.js';

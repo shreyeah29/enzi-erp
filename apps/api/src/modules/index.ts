@@ -7,6 +7,7 @@ import { PimModule } from './pim/index.js';
 import { PrdModule } from './prd/index.js';
 import { QaModule } from './qa/index.js';
 import { SrcModule } from './src/index.js';
+import { WmsModule } from './wms/index.js';
 
 export const BUSINESS_MODULES = [
   CtlModule,
@@ -18,4 +19,5 @@ export const BUSINESS_MODULES = [
   PrdModule,
   QaModule,
   SrcModule,
+  WmsModule,
 ];

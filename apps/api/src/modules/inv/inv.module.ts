@@ -16,7 +16,7 @@ import { TransferService } from './transfer.service.js';
   imports: [PimModule, CtlModule],
   controllers: [InvController],
   providers: [StockService, TransferService, CountService, AdjustmentService],
-  exports: [StockService, TransferService],
+  exports: [StockService, TransferService, CountService],
 })
 export class InvModule implements OnModuleInit {
   constructor(
