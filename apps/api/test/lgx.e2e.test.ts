@@ -383,17 +383,13 @@ describe('AC-20 landed cost', () => {
     });
     await h.http().patch(`${LGX}/charges/${insId}`).set(w.ap.auth).send({ status: 'actual' }).expect(200);
     // Only Finance waives; the logistics coordinator cannot.
-    const noWaive = await h
-      .http()
-      .post(`${LGX}/shipments/${s.id}/charges`)
-      .set(w.lc.auth)
-      .send({
-        chargeType: 'clearance',
-        amount: '0',
-        currency: 'INR',
-        status: 'waived',
-        waiveNote: 'broker in duty',
-      });
+    const noWaive = await h.http().post(`${LGX}/shipments/${s.id}/charges`).set(w.lc.auth).send({
+      chargeType: 'clearance',
+      amount: '0',
+      currency: 'INR',
+      status: 'waived',
+      waiveNote: 'broker in duty',
+    });
     expect(noWaive.status).toBe(403);
     await h
       .http()
@@ -521,16 +517,12 @@ describe('LGX tracking, late shipments and discrepancies', () => {
     });
     await bookAndDepart(h, w, s.id);
     // Manual tracking from the forwarder's update; the manual forwarder port has nothing to sync.
-    const ev = await h
-      .http()
-      .post(`${LGX}/shipments/${s.id}/events`)
-      .set(w.lc.auth)
-      .send({
-        eventCode: 'transshipment',
-        eventAt: new Date().toISOString(),
-        locationText: 'Port Klang',
-        note: 'Rolled',
-      });
+    const ev = await h.http().post(`${LGX}/shipments/${s.id}/events`).set(w.lc.auth).send({
+      eventCode: 'transshipment',
+      eventAt: new Date().toISOString(),
+      locationText: 'Port Klang',
+      note: 'Rolled',
+    });
     expect(ev.status, JSON.stringify(ev.body)).toBe(201);
     const sync = await h.http().post(`${LGX}/shipments/${s.id}/sync-tracking`).set(w.lc.auth).expect(200);
     expect(sync.body).toEqual({ imported: 0, forwarder: 'manual' });
