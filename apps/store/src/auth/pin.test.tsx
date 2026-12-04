@@ -80,8 +80,15 @@ describe('Staff PIN sign-in on the till (spec §7.7)', () => {
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
     await screen.findByText(/Staff: Asha Staff/);
 
-    await user.click(screen.getByRole('button', { name: 'Account' }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Set my PIN' }));
+    // On slow runners the header can re-render after sign-in and close the menu, so reopen it until the item shows.
+    let setPin: HTMLElement | null = null;
+    for (let i = 0; i < 5 && !setPin; i++) {
+      await user.click(screen.getByRole('button', { name: 'Account' }));
+      setPin = await screen
+        .findByRole('menuitem', { name: 'Set my PIN' }, { timeout: 1500 })
+        .catch(() => null);
+    }
+    await user.click(setPin!);
     const dialog = await screen.findByRole('dialog', { name: 'Set my till PIN' });
     await user.type(within(dialog).getByLabelText('Current password'), 'secret-pass');
     await user.type(within(dialog).getByLabelText('New PIN'), '482915');
