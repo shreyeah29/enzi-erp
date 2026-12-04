@@ -39,12 +39,25 @@ export class DevService {
     return r ? { id: r.id, styleId: r.style_id, versionNo: r.version_no, releasedAt: r.released_at } : null;
   }
 
+  /** A tech-pack version of the style that was released at some point (status released or superseded), or null. */
+  private async releasedVersion(styleId: string, techPackId: string): Promise<ReleasedTechPack | null> {
+    const r = await this.db.one<{ id: string; style_id: string; version_no: number; released_at: Date }>(
+      `SELECT id, style_id, version_no, released_at FROM dev.tech_pack
+       WHERE id = $1 AND style_id = $2 AND status IN ('released','superseded')`,
+      [techPackId, styleId],
+    );
+    return r ? { id: r.id, styleId: r.style_id, versionNo: r.version_no, releasedAt: r.released_at } : null;
+  }
+
   /**
    * AC-12: per-style, per-POM tolerances for one size, from the released tech pack.
    * Throws DEV_NO_RELEASED_TECH_PACK when the style has none, and DEV_SIZE_NOT_IN_SCALE for a foreign size.
+   * `techPackId` pins a specific released (or since superseded) version of the style, e.g. the one on a PO line (QA).
    */
-  async measurementTolerances(styleId: string, sizeId: string): Promise<SizeTolerances> {
-    const tp = await this.releasedTechPack(styleId);
+  async measurementTolerances(styleId: string, sizeId: string, techPackId?: string): Promise<SizeTolerances> {
+    const tp = techPackId
+      ? await this.releasedVersion(styleId, techPackId)
+      : await this.releasedTechPack(styleId);
     if (!tp)
       throw AppError.rule('DEV_NO_RELEASED_TECH_PACK', 'The style has no released tech pack', { styleId });
     const sizes = await this.styles.styleSizes(styleId);
