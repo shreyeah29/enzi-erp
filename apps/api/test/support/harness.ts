@@ -66,8 +66,24 @@ export class Harness {
     };
   }
 
+  /**
+   * Deliver every event published so far. Test files run in parallel against one database, and the dispatcher skips
+   * rows another process has locked, so keep draining until nothing from before this call is still in flight.
+   */
   async drainEvents() {
-    await this.app.get(OutboxDispatcher).drain();
+    const t0 = (await this.db.one<{ t: Date }>(`SELECT clock_timestamp() AS t`))!.t;
+    for (let i = 0; i < 100; i++) {
+      await this.app.get(OutboxDispatcher).drain();
+      const busy = await this.db.one(
+        `SELECT 1 FROM intg.outbox_event e WHERE e.occurred_at <= $1
+           AND (e.published_at IS NULL OR EXISTS (SELECT 1 FROM intg.event_delivery d
+                WHERE d.event_id = e.id AND d.status = 'pending' AND d.next_attempt_at <= now()))
+         LIMIT 1`,
+        [t0],
+      );
+      if (!busy) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
   }
 
   runJob(code: string) {
