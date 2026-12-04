@@ -14,6 +14,11 @@ export interface DevRef {
 /** PIM masters for DEV tests: season, leaf category, S/M/L scale, two colours and a fabric. */
 export async function devMasters(h: Harness, merch: User): Promise<DevRef> {
   const s = uniq().slice(-5);
+  await h.db.query(
+    `INSERT INTO src.supplier (id, supplier_code, legal_name, supplier_type, country_code, currency, status)
+     VALUES ($1, $2, 'Dev test factory', 'factory', 'CN', 'USD', 'approved') ON CONFLICT (id) DO NOTHING`,
+    [SUPPLIER_ID, `DEVSUP-${s}`],
+  );
   const season = await h
     .http()
     .post('/api/v1/admin/pim/seasons')
@@ -95,4 +100,6 @@ export async function devStyle(h: Harness, merch: User, ref: DevRef) {
   return { styleId: st.body.id as string, styleColourId: col.body.id as string };
 }
 
-export const supplierId = () => uuidv7();
+/** A real supplier row (dev.sample.supplier_id references src.supplier). Created once per test file by devMasters. */
+const SUPPLIER_ID = uuidv7();
+export const supplierId = () => SUPPLIER_ID;

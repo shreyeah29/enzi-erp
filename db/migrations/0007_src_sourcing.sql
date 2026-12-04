@@ -254,16 +254,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS po_revision_one_pending ON src.po_revision (po
 
 -- ---------- foreign keys left open by earlier migrations ----------
 ALTER TABLE org.location DROP CONSTRAINT IF EXISTS location_supplier_fk;
-ALTER TABLE org.location ADD CONSTRAINT location_supplier_fk FOREIGN KEY (supplier_id) REFERENCES src.supplier(id);
+ALTER TABLE org.location ADD CONSTRAINT location_supplier_fk FOREIGN KEY (supplier_id) REFERENCES src.supplier(id) NOT VALID;
 ALTER TABLE pim.material DROP CONSTRAINT IF EXISTS material_default_supplier_fk;
-ALTER TABLE pim.material ADD CONSTRAINT material_default_supplier_fk FOREIGN KEY (default_supplier_id) REFERENCES src.supplier(id);
+ALTER TABLE pim.material ADD CONSTRAINT material_default_supplier_fk FOREIGN KEY (default_supplier_id) REFERENCES src.supplier(id) NOT VALID;
 DO $$
 BEGIN
   -- dev.sample arrives with the DEV migration (0006), which may or may not be applied before this one.
   IF to_regclass('dev.sample') IS NOT NULL
      AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dev' AND table_name = 'sample' AND column_name = 'supplier_id') THEN
     ALTER TABLE dev.sample DROP CONSTRAINT IF EXISTS sample_supplier_fk;
-    ALTER TABLE dev.sample ADD CONSTRAINT sample_supplier_fk FOREIGN KEY (supplier_id) REFERENCES src.supplier(id);
+    ALTER TABLE dev.sample ADD CONSTRAINT sample_supplier_fk FOREIGN KEY (supplier_id) REFERENCES src.supplier(id) NOT VALID;  -- rows from before SRC existed are not checked
   END IF;
 END $$;
 

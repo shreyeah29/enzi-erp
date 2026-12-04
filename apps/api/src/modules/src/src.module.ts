@@ -2,7 +2,8 @@ import { Inject, Module, type OnModuleInit } from '@nestjs/common';
 import { Scheduler } from '../../platform/jobs/scheduler.js';
 import { EventBus, type OutboxEvent } from '../../platform/outbox/event-bus.js';
 import { ApprovalService } from '../../platform/wf/approval.service.js';
-import { PimModule } from '../pim/index.js';
+import { DevModule, DevService } from '../dev/index.js';
+import { PimModule, StyleService } from '../pim/index.js';
 import { ContractService } from './contract.service.js';
 import { PO_SUBJECT, PoService, REVISION_SUBJECT } from './po.service.js';
 import { SrcController } from './src.controller.js';
@@ -23,7 +24,7 @@ function eventLines(p: Record<string, unknown>): { poLineId: string; qty: string
 
 /** SRC: Sourcing & Purchasing (spec §4.4). Suppliers, payment terms, contracts and purchase orders. */
 @Module({
-  imports: [PimModule],
+  imports: [PimModule, DevModule],
   controllers: [SrcController],
   providers: [SupplierService, ContractService, PoService],
   exports: [SupplierService, ContractService, PoService],
@@ -36,9 +37,17 @@ export class SrcModule implements OnModuleInit {
     @Inject(SupplierService) private readonly suppliers: SupplierService,
     @Inject(ContractService) private readonly contracts: ContractService,
     @Inject(PoService) private readonly pos: PoService,
+    @Inject(DevService) private readonly dev: DevService,
+    @Inject(StyleService) private readonly styles: StyleService,
   ) {}
 
   onModuleInit() {
+    // PO lines record the style's released tech pack (spec §4.4); DEV owns tech packs.
+    this.pos.registerTechPackResolver(async (styleColourId) => {
+      const sc = await this.styles.styleColour(styleColourId);
+      const tp = await this.dev.releasedTechPack(sc.styleId);
+      return tp ? { techPackId: tp.id } : null;
+    });
     this.approvals.registerHandler(PO_SUBJECT, {
       onApproved: (o) => this.pos.onPoApproved(o),
       onRejected: (o) => this.pos.onPoRejected(o),

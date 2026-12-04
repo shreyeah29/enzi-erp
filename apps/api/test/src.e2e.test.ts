@@ -441,16 +441,12 @@ describe('PO document, issue and in-flight capture', () => {
   });
 
   it('only the Sourcing Manager creates POs: the Founder gets 403', async () => {
-    const r = await h
-      .http()
-      .post(`${API}/purchase-orders`)
-      .set(w.founder.auth)
-      .send({
-        poType: 'service',
-        supplierId: w.supplierId,
-        shipToLocationId: w.fx.locations.wh,
-        services: [],
-      });
+    const r = await h.http().post(`${API}/purchase-orders`).set(w.founder.auth).send({
+      poType: 'service',
+      supplierId: w.supplierId,
+      shipToLocationId: w.fx.locations.wh,
+      services: [],
+    });
     expect(r.status).toBe(403);
   });
 });

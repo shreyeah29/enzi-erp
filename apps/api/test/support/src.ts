@@ -1,3 +1,4 @@
+import { uuidv7 } from '@enzi/domain-kernel';
 import { expect } from 'vitest';
 import { RequestContext } from '../../src/platform/context/request-context.js';
 import { StyleService } from '../../src/modules/pim/index.js';
@@ -185,6 +186,13 @@ export async function styleColour(h: Harness, w: SrcWorld, bulkApproved: boolean
 }
 
 export async function approveBulk(h: Harness, styleColourId: string) {
+  // In the real flow DEV bulk-approves only against a released tech pack; give the style one for PO lines.
+  await h.db.query(
+    `INSERT INTO dev.tech_pack (id, style_id, version_no, status, released_at)
+     SELECT $2, sc.style_id, 1, 'released', now() FROM pim.style_colour sc
+     WHERE sc.id = $1 AND NOT EXISTS (SELECT 1 FROM dev.tech_pack t WHERE t.style_id = sc.style_id AND t.status = 'released')`,
+    [styleColourId, uuidv7()],
+  );
   await RequestContext.asSystem(() => h.app.get(StyleService).setBulkApproved(styleColourId, true, null));
 }
 
