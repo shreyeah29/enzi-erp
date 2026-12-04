@@ -903,6 +903,7 @@ export class SaleService {
               originalSaleLineId: l.return_of_sale_line_id,
               lineNet: fx(Decimal.of(l.line_net).neg()),
               taxAmount: fx(Decimal.of(l.tax_amount).neg()),
+              pointsAllocatedValue: fx(Decimal.of(l.points_allocated_value).abs()),
               inspectionOutcome: l.inspection_outcome,
             })),
           rejectedLines: retLines

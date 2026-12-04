@@ -60,6 +60,19 @@ interface LineRow {
 
 const SOURCE = 'inv.transfer_order';
 
+/** What a dispatch guard sees just before a transfer is dispatched (value = stock value put in transit). */
+export interface TransferDispatchCheck {
+  transferId: string;
+  transferNo: string;
+  fromLocationId: string;
+  toLocationId: string;
+  legalEntityId: string;
+  interGstin: boolean;
+  value: string;
+}
+/** Throws (an AppError) to refuse the dispatch; the dispatch transaction then rolls back. */
+export type DispatchGuard = (c: TransferDispatchCheck) => Promise<void>;
+
 /**
  * Transfers (spec §4.8, §6.6 W6): store replenishment, opening allocation, store-to-store and returns to the
  * warehouse. Picking reserves stock at the source; dispatch moves it to `in_transit` (held at the destination);
@@ -67,6 +80,8 @@ const SOURCE = 'inv.transfer_order';
  */
 @Injectable()
 export class TransferService {
+  private readonly guards: DispatchGuard[] = [];
+
   constructor(
     @Inject(Db) private readonly db: Db,
     @Inject(AuditService) private readonly audit: AuditService,
@@ -76,6 +91,11 @@ export class TransferService {
     @Inject(StockService) private readonly stock: StockService,
     @Inject(ExceptionService) private readonly exceptions: ExceptionService,
   ) {}
+
+  /** Other modules veto dispatches here (FIN: e-way bill for inter-GSTIN transfers, spec §9.2 I7). */
+  registerDispatchGuard(guard: DispatchGuard): void {
+    this.guards.push(guard);
+  }
 
   private async assertAt(perm: string, locationId: string) {
     const loc = await this.org.location(locationId);
@@ -302,6 +322,20 @@ export class TransferService {
       if (total === 0) throw AppError.rule('INV_DISPATCH_EMPTY', 'Nothing to dispatch');
       const from = await this.org.location(t.from_location_id);
       const to = await this.org.location(t.to_location_id);
+      const value = posted
+        .filter((m) => m.stockStatus === 'in_transit')
+        .reduce((s, m) => s + Number(m.value), 0)
+        .toFixed(4);
+      for (const guard of this.guards)
+        await guard({
+          transferId: id,
+          transferNo: t.transfer_no,
+          fromLocationId: from.id,
+          toLocationId: to.id,
+          legalEntityId: from.legalEntityId,
+          interGstin: from.taxRegistrationId !== to.taxRegistrationId,
+          value,
+        });
       await this.outbox.publish('inv.transfer.dispatched', SOURCE, id, {
         transferNo: t.transfer_no,
         transferType: t.transfer_type,
@@ -311,10 +345,7 @@ export class TransferService {
         // FIN raises a delivery challan / tax invoice when the GSTINs differ (OD-30).
         interGstin: from.taxRegistrationId !== to.taxRegistrationId,
         lines: (await this.lines(id)).map((l) => ({ lineId: l.id, skuId: l.sku_id, qty: l.qty_dispatched })),
-        value: posted
-          .filter((m) => m.stockStatus === 'in_transit')
-          .reduce((s, m) => s + Number(m.value), 0)
-          .toFixed(4),
+        value,
       });
       return this.get(id);
     });

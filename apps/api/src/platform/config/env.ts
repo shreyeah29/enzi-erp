@@ -18,6 +18,12 @@ const Env = z.object({
   PUBLIC_BASE_URL: z.string().url().default('http://localhost:3000'),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(900),
   REFRESH_TOKEN_TTL_HOURS: z.coerce.number().int().positive().default(12),
+  /** Messaging adapters per channel (spec §9.2 I4-I6, providers not chosen: OD-25). `log` never contacts anyone. */
+  MSG_WHATSAPP_PROVIDER: z.enum(['log', 'bsp_stub']).default('log'),
+  MSG_EMAIL_PROVIDER: z.enum(['log', 'api_stub']).default('log'),
+  MSG_SMS_PROVIDER: z.enum(['log', 'api_stub']).default('log'),
+  /** HMAC secret for delivery-status webhooks; derived from JWT_SECRET when unset. */
+  MSG_WEBHOOK_SECRET: z.string().min(16).optional(),
 });
 export type Env = z.infer<typeof Env>;
 

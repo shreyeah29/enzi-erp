@@ -55,6 +55,11 @@ export interface SendRequest {
   relatedType?: string;
   relatedId?: string;
   locale?: string;
+  /**
+   * E-mail address for the WhatsApp → e-mail fallback of transactional messages (spec §9.2 I4): used when the
+   * WhatsApp send fails, or the provider reports it failed.
+   */
+  fallbackEmail?: string | null;
 }
 
 /** Template-based outbound messages (spec §4.1 msg). Queued in the caller's transaction, sent by a job. */
@@ -145,12 +150,63 @@ export class MessagingService {
       relatedId: r.relatedId ?? null,
       status,
       error,
+      fallbackRecipient: r.channel === 'whatsapp' ? (r.fallbackEmail ?? null) : null,
     });
     return { id: row.id as string, status };
   }
 
-  /** Job: send queued messages through the provider. */
-  async dispatchQueued(limit = 100): Promise<number> {
+  /**
+   * WhatsApp failed for a transactional message: queue the same template on e-mail to the fallback address, once.
+   * Returns the e-mail message id, or null when there is no fallback (marketing, no address, already done).
+   */
+  private async fallBackToEmail(messageId: string): Promise<string | null> {
+    const m = await this.db.one<{
+      channel: string;
+      fallback_recipient: string | null;
+      fallback_message_id: string | null;
+      payload: Record<string, string | number>;
+      customer_id: string | null;
+      user_id: string | null;
+      related_type: string | null;
+      related_id: string | null;
+      code: string | null;
+      locale: string | null;
+      category: string | null;
+    }>(
+      `SELECT m.channel, m.fallback_recipient, m.fallback_message_id, m.payload, m.customer_id, m.user_id, m.related_type,
+              m.related_id, t.code, t.locale, t.category
+       FROM msg.message m LEFT JOIN msg.template t ON t.id = m.template_id WHERE m.id = $1 FOR UPDATE OF m`,
+      [messageId],
+    );
+    if (
+      !m ||
+      m.channel !== 'whatsapp' ||
+      m.category !== 'transactional' ||
+      !m.fallback_recipient ||
+      m.fallback_message_id ||
+      !m.code
+    )
+      return null;
+    const email = await this.send({
+      templateCode: m.code,
+      channel: 'email',
+      recipient: m.fallback_recipient,
+      variables: m.payload,
+      customerId: m.customer_id,
+      userId: m.user_id,
+      relatedType: m.related_type ?? undefined,
+      relatedId: m.related_id ?? undefined,
+      locale: m.locale ?? undefined,
+    });
+    await this.db.query(`UPDATE msg.message SET fallback_message_id = $2, updated_at = now() WHERE id = $1`, [
+      messageId,
+      email.id,
+    ]);
+    return email.id;
+  }
+
+  /** Job: send queued messages through the provider (optionally only the given messages). */
+  async dispatchQueued(limit = 100, onlyIds?: string[]): Promise<number> {
     const rows = await this.db.query<{
       id: string;
       channel: Channel;
@@ -159,8 +215,9 @@ export class MessagingService {
       rendered_body: string;
       attempts: number;
     }>(
-      `SELECT id, channel, recipient, rendered_subject, rendered_body, attempts FROM msg.message WHERE status = 'queued' ORDER BY created_at LIMIT $1`,
-      [limit],
+      `SELECT id, channel, recipient, rendered_subject, rendered_body, attempts FROM msg.message
+       WHERE status = 'queued' AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[])) ORDER BY created_at LIMIT $1`,
+      [limit, onlyIds ?? null],
     );
     let sent = 0;
     for (const m of rows) {
@@ -177,22 +234,45 @@ export class MessagingService {
         );
         sent++;
       } catch (e) {
-        await this.db.query(
-          `UPDATE msg.message SET attempts = attempts + 1, error = $2, status = CASE WHEN attempts + 1 >= 5 THEN 'failed' ELSE status END, updated_at = now() WHERE id = $1`,
-          [m.id, e instanceof Error ? e.message : String(e)],
-        );
+        const error = e instanceof Error ? e.message : String(e);
+        // A transactional WhatsApp message with an e-mail fallback is not retried on WhatsApp: it goes out by e-mail.
+        const fellBack = await this.db.tx(async () => {
+          const id = await this.fallBackToEmail(m.id);
+          if (id)
+            await this.db.query(
+              `UPDATE msg.message SET attempts = attempts + 1, error = $2, status = 'failed', updated_at = now() WHERE id = $1`,
+              [m.id, error],
+            );
+          return !!id;
+        });
+        if (!fellBack)
+          await this.db.query(
+            `UPDATE msg.message SET attempts = attempts + 1, error = $2, status = CASE WHEN attempts + 1 >= 5 THEN 'failed' ELSE status END, updated_at = now() WHERE id = $1`,
+            [m.id, error],
+          );
       }
     }
     return sent;
   }
 
-  /** Delivery status callback from the provider (webhook). */
-  async updateStatus(providerMessageId: string, status: 'delivered' | 'read' | 'failed', error?: string) {
-    const r = await this.db.one(
-      `UPDATE msg.message SET status = $2, error = $3, updated_at = now() WHERE provider_message_id = $1 RETURNING id`,
-      [providerMessageId, status, error ?? null],
-    );
-    if (!r) throw AppError.notFound('Message', providerMessageId);
+  /**
+   * Delivery status callback from the provider (webhook). A failed transactional WhatsApp message falls back to
+   * e-mail (spec §9.2 I4). Returns the fallback e-mail message id when one was queued.
+   */
+  async updateStatus(
+    providerMessageId: string,
+    status: 'delivered' | 'read' | 'failed',
+    error?: string,
+  ): Promise<{ id: string; fallbackMessageId: string | null }> {
+    return this.db.tx(async () => {
+      const r = await this.db.one<{ id: string }>(
+        `UPDATE msg.message SET status = $2, error = $3, updated_at = now() WHERE provider_message_id = $1 RETURNING id`,
+        [providerMessageId, status, error ?? null],
+      );
+      if (!r) throw AppError.notFound('Message', providerMessageId);
+      const fallbackMessageId = status === 'failed' ? await this.fallBackToEmail(r.id) : null;
+      return { id: r.id, fallbackMessageId };
+    });
   }
 
   list(q: { relatedType?: string; relatedId?: string; status?: string }) {

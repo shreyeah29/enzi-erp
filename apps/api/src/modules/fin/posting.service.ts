@@ -68,6 +68,8 @@ const PARKABLE = new Set([
   'FISCAL_PERIOD_MISSING',
   'NUMBER_SERIES_MISSING',
   'FX_RATE_MISSING',
+  'FIN_TAX_REGISTRATION_MISSING',
+  'TAX_RULE_MISSING',
 ]);
 
 /**
@@ -199,40 +201,67 @@ export class PostingService {
   private async handleEvent(e: OutboxEvent): Promise<void> {
     const mapper = this.mappers.get(e.eventType);
     if (!mapper) return;
-    const input = await mapper(e);
-    if (!input) return;
-    await this.tryPost(e.id, e.eventType, { ...input, sourceEventId: e.id, postingKey: `event:${e.id}` }, e);
+    await this.tryPost(e, () => mapper(e));
   }
 
-  private async tryPost(eventId: string, eventType: string, input: PostingInput, e: OutboxEvent) {
+  /**
+   * Build the posting input and post it. Parkable errors from either step (the mapper may raise a document first, for
+   * example a GST invoice that needs a number series) park the event; they are raised by checks that run before any
+   * write of that step, so the surrounding transaction stays usable.
+   */
+  private async tryPost(
+    e: OutboxEvent,
+    build: () => PostingInput | null | Promise<PostingInput | null>,
+    postingDate?: string,
+  ) {
+    let input: PostingInput | null = null;
     try {
-      // Parkable errors are raised by checks that run before any write, so the surrounding transaction stays usable.
-      const j = await this.post(eventType, input);
+      const built = await build();
+      if (!built) {
+        // Nothing to post any more (e.g. the sale was voided before its journal could post).
+        await this.db.query(
+          `UPDATE fin.unposted_event SET status = 'ignored', updated_at = now(), row_version = row_version + 1
+           WHERE event_id = $1 AND status = 'pending'`,
+          [e.id],
+        );
+        return null;
+      }
+      input = {
+        ...built,
+        date: postingDate ?? built.date,
+        sourceEventId: e.id,
+        postingKey: `event:${e.id}`,
+      };
+      const j = await this.post(e.eventType, input);
       await this.db.query(
         `UPDATE fin.unposted_event SET status = 'posted', journal_id = $2, updated_at = now(), row_version = row_version + 1
          WHERE event_id = $1 AND status = 'pending'`,
-        [eventId, j.id],
+        [e.id, j.id],
       );
       return j;
     } catch (err) {
       if (!(err instanceof AppError) || !PARKABLE.has(err.code)) throw err;
+      const payload = e.payload as { legalEntityId?: string; businessDate?: string };
       await this.db.query(
         `INSERT INTO fin.unposted_event (id, event_id, event_type, legal_entity_id, event_date, payload, error_code, error_message)
          VALUES ($8, $1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (event_id) DO UPDATE SET attempts = fin.unposted_event.attempts + 1, error_code = EXCLUDED.error_code,
            error_message = EXCLUDED.error_message, updated_at = now(), row_version = fin.unposted_event.row_version + 1`,
         [
-          eventId,
-          eventType,
-          input.legalEntityId,
-          input.date,
-          JSON.stringify({ event: e, input: { ...input, amounts: serialiseAmounts(input.amounts) } }),
+          e.id,
+          e.eventType,
+          input?.legalEntityId ?? payload.legalEntityId ?? null,
+          input?.date ?? payload.businessDate ?? e.occurredAt.slice(0, 10),
+          JSON.stringify({
+            event: e,
+            input: input ? { ...input, amounts: serialiseAmounts(input.amounts) } : null,
+          }),
           err.code,
           err.message,
           uuidv7(),
         ],
       );
-      this.log.warn(`parked ${eventType} ${eventId}: ${err.code}`);
+      this.log.warn(`parked ${e.eventType} ${e.id}: ${err.code}`);
       return null;
     }
   }
@@ -253,20 +282,8 @@ export class PostingService {
     for (const r of rows) {
       const mapper = this.mappers.get(r.event_type);
       if (!mapper) continue;
-      const input = await mapper(r.payload.event);
-      if (!input) continue;
       const done = await this.db.tx(() =>
-        this.tryPost(
-          r.event_id,
-          r.event_type,
-          {
-            ...input,
-            date: postingDate ?? input.date,
-            sourceEventId: r.event_id,
-            postingKey: `event:${r.event_id}`,
-          },
-          r.payload.event,
-        ),
+        this.tryPost(r.payload.event, () => mapper(r.payload.event), postingDate),
       );
       if (done) posted++;
     }

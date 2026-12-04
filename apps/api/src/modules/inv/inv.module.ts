@@ -1,6 +1,7 @@
 import { Inject, Module, type OnModuleInit } from '@nestjs/common';
 import { Scheduler } from '../../platform/jobs/scheduler.js';
 import { CtlModule } from '../ctl/index.js';
+import { FinModule, GstComplianceService } from '../fin/index.js';
 import { PimModule } from '../pim/index.js';
 import { AdjustmentService } from './adjustment.service.js';
 import { CountService } from './count.service.js';
@@ -13,7 +14,7 @@ import { TransferService } from './transfer.service.js';
  * bins, reservations, transfers, counts, adjustments and online availability.
  */
 @Module({
-  imports: [PimModule, CtlModule],
+  imports: [PimModule, CtlModule, FinModule],
   controllers: [InvController],
   providers: [StockService, TransferService, CountService, AdjustmentService],
   exports: [StockService, TransferService, CountService],
@@ -22,9 +23,13 @@ export class InvModule implements OnModuleInit {
   constructor(
     @Inject(Scheduler) private readonly scheduler: Scheduler,
     @Inject(StockService) private readonly stock: StockService,
+    @Inject(TransferService) private readonly transfers: TransferService,
+    @Inject(GstComplianceService) private readonly gst: GstComplianceService,
   ) {}
 
   onModuleInit() {
+    // FIN (spec §9.2 I7): an inter-GSTIN transfer at or above the threshold needs a generated e-way bill to dispatch.
+    this.transfers.registerDispatchGuard((c) => this.gst.assertDispatchAllowed(c));
     this.scheduler.register({
       code: 'inv.reservation_expiry',
       every: 5 * 60_000,

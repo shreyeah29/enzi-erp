@@ -12,9 +12,11 @@ import { UsersController } from './iam/users.controller.js';
 import { UsersService } from './iam/users.service.js';
 import { IntegrationController } from './intg/intg.controller.js';
 import { Scheduler } from './jobs/scheduler.js';
-import { LogMessageProvider, MESSAGE_PROVIDER } from './msg/messaging.service.js';
+import { MESSAGE_PROVIDER } from './msg/messaging.service.js';
 import { MessagingController } from './msg/messaging.controller.js';
 import { MessagingService } from './msg/messaging.service.js';
+import { MessagingWebhookController } from './msg/messaging-webhook.controller.js';
+import { messageProviderFromEnv, WebhookSigner } from './msg/providers.js';
 import { NumberingService } from './numbering/numbering.service.js';
 import { OrgController } from './org/org.controller.js';
 import { OrgService } from './org/org.service.js';
@@ -51,6 +53,7 @@ const services = [
     AuditController,
     FilesController,
     MessagingController,
+    MessagingWebhookController,
     IntegrationController,
   ],
   providers: [
@@ -61,9 +64,11 @@ const services = [
       useFactory: (env: Env) =>
         new LocalDiskStorage(env.FILE_STORAGE_DIR, env.PUBLIC_BASE_URL, env.JWT_SECRET),
     },
-    { provide: MESSAGE_PROVIDER, useFactory: () => new LogMessageProvider() },
+    // I4-I6: adapter per channel from the environment, `log` by default (providers not chosen, OD-25).
+    { provide: MESSAGE_PROVIDER, inject: [ENV], useFactory: (env: Env) => messageProviderFromEnv(env) },
+    { provide: WebhookSigner, inject: [ENV], useFactory: (env: Env) => new WebhookSigner(env) },
   ],
-  exports: [...services, OBJECT_STORAGE, MESSAGE_PROVIDER],
+  exports: [...services, OBJECT_STORAGE, MESSAGE_PROVIDER, WebhookSigner],
 })
 export class PlatformModule implements OnModuleInit {
   constructor(

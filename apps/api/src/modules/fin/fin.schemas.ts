@@ -232,3 +232,67 @@ export const RetryIn = z.object({ postingDate: date.optional() });
 export const TrialBalanceQuery = z.object({ legalEntityId: z.uuid(), from: date.optional(), asOf: date });
 export const GlDetailQuery = z.object({ legalEntityId: z.uuid(), accountId: z.uuid(), from: date, to: date });
 export const AgeingQuery = z.object({ legalEntityId: z.uuid(), asOf: date });
+
+// ---------- tax documents, GST provider records (M4) ----------
+export const TaxDocumentListQuery = z.object({
+  legalEntityId: z.uuid().optional(),
+  docKind: z.enum(['tax_invoice', 'credit_note', 'delivery_challan', 'bill_of_supply']).optional(),
+  sourceType: z.string().max(60).optional(),
+  sourceId: z.uuid().optional(),
+  from: date.optional(),
+  to: date.optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+});
+
+export const GstRecordQuery = z.object({
+  legalEntityId: z.uuid().optional(),
+  status: z.enum(['pending', 'generated', 'cancelled', 'failed']).optional(),
+  sourceId: z.uuid().optional(),
+});
+
+export const EwayBillIn = z.object({
+  transferId: z.uuid(),
+  consignmentValue: positiveMoney,
+  transportMode: z.enum(['road', 'rail', 'air', 'ship']).default('road'),
+  vehicleNo: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z0-9]{6,15}$/)
+    .optional(),
+  distanceKm: z.number().int().positive().max(4000).optional(),
+});
+
+// ---------- settlements ----------
+export const SettlementImportIn = z
+  .object({
+    legalEntityId: z.uuid(),
+    provider: z.string().trim().min(2).max(40),
+    providerKind: z.enum(['gateway', 'card', 'upi']),
+    batchRef: z.string().trim().min(1).max(60),
+    settlementDate: date,
+    currency: currency.default('INR'),
+    bankAccountId: z.uuid().optional(),
+    csv: z.string().min(1).max(5_000_000).optional(),
+    fileId: z.uuid().optional(),
+  })
+  .refine((v) => !!v.csv !== !!v.fileId, 'Give either csv or fileId');
+
+export const SettlementListQuery = z.object({
+  legalEntityId: z.uuid(),
+  status: z.enum(['imported', 'matched', 'posted']).optional(),
+});
+
+// ---------- accounting export (I11) ----------
+export const AccountingExportIn = z.object({
+  legalEntityId: z.uuid(),
+  fiscalYear: z.string().max(9).optional(),
+  periodNo: z.number().int().min(1).max(13).optional(),
+  from: date.optional(),
+  to: date.optional(),
+  target: z
+    .string()
+    .regex(/^[a-z0-9_]{2,30}$/)
+    .default('generic_csv'),
+  onlyNew: z.boolean().default(false),
+});

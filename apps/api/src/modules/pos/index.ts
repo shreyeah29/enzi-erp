@@ -11,7 +11,7 @@
  * - `pos.return.completed` {saleId, returnId, customerId, locationId, businessDate, originalSourceType 'pos.sale',
  *   originalSourceId, originalInvoiceNo, creditNoteNo, returnedValue, returnedAmount (CRM earn-base share),
  *   restorePoints, refundToStoreCredit, lines [{lineId, skuId, qty (> 0, returned), originalSaleLineId, lineNet,
- *   taxAmount, inspectionOutcome}], rejectedLines}. RTN issues the store credit and reverses / restores points.
+ *   taxAmount, pointsAllocatedValue, inspectionOutcome}], rejectedLines}. RTN issues the store credit and reverses / restores points.
  * - `pos.sale.voided`, `pos.session.opened`, `pos.session.closed` {counts, totalDifference}, `pos.session.reconciled`.
  *
  * Ports: `STORE_CREDIT_PORT` (`StoreCreditPort`): RTN binds its store-credit service here.

@@ -1,0 +1,756 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { Decimal } from '@enzi/domain-kernel';
+import type { z } from 'zod';
+import { AuditService } from '../../platform/audit/audit.service.js';
+import { Db } from '../../platform/db/db.js';
+import { insertRow, toApi, toApiAll, updateRow } from '../../platform/db/sql.js';
+import { AppError } from '../../platform/errors/app-error.js';
+import { AccessService, scopeSql } from '../../platform/iam/access.service.js';
+import { NumberingService } from '../../platform/numbering/numbering.service.js';
+import { OrgService } from '../../platform/org/org.service.js';
+import type { OutboxEvent } from '../../platform/outbox/event-bus.js';
+import type * as S from './fin.schemas.js';
+import { GstComplianceService } from './gst-compliance.service.js';
+import { LedgerService } from './ledger.service.js';
+import type { PostingInput } from './posting.service.js';
+import { TaxConfigService } from './tax-config.service.js';
+
+export const TAX_DOC_SUBJECT = 'tax.tax_document';
+/** Number series for tax documents FIN raises itself (POS numbers its own invoices and credit notes, §10.9). */
+export const ECOM_INVOICE = 'ECOM_INVOICE';
+export const TRANSFER_INVOICE = 'TRANSFER_INVOICE';
+
+type Num = Decimal | string | number;
+const D = (v: Num | null | undefined) => Decimal.of(v ?? 0);
+const money = (v: Decimal) => v.round(2);
+
+/** Business date in India (the documents FIN raises are Indian GST documents). */
+export const istDate = (iso: string) => new Date(Date.parse(iso) + 330 * 60_000).toISOString().slice(0, 10);
+
+interface Gstin {
+  id: string;
+  legal_entity_id: string;
+  registration_no: string;
+  state_code: string;
+}
+
+interface DocLine {
+  sourceLineId?: string | null;
+  skuId?: string | null;
+  description?: string | null;
+  hsnCode?: string | null;
+  qty: Num;
+  taxable: Decimal;
+  ratePct: Decimal;
+  tax: Decimal;
+}
+
+interface DocDraft {
+  legalEntityId: string;
+  gstin: Gstin;
+  locationId: string | null;
+  docKind: 'tax_invoice' | 'credit_note';
+  docNo: string;
+  docDate: string;
+  supplyType: 'b2c' | 'b2b' | 'stock_transfer';
+  channel: string | null;
+  buyerName?: string | null;
+  buyerGstin?: string | null;
+  placeOfSupplyState: string;
+  sourceType: string;
+  sourceId: string;
+  sourceGroupId?: string | null;
+  sourceEventId: string;
+  originalTaxDocumentId?: string | null;
+  currency: string;
+  rounding?: Decimal;
+  einvoiceRequired?: boolean;
+  lines: DocLine[];
+}
+
+export interface TaxDocRow {
+  id: string;
+  doc_date: string;
+  einvoice_required: boolean;
+  legal_entity_id: string;
+  doc_no: string;
+  doc_kind: string;
+  status: string;
+  taxable_value: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  rounding: string;
+  total: string;
+}
+
+interface TaxTotals {
+  taxable: Decimal;
+  cgst: Decimal;
+  sgst: Decimal;
+  igst: Decimal;
+  gross: Decimal;
+}
+
+// ---------- event payloads (see the producing modules' index.ts) ----------
+interface PosLine {
+  lineId: string;
+  skuId: string;
+  qty: number;
+  hsnCode?: string | null;
+  taxRatePct?: string;
+  taxableAmount?: string;
+  taxAmount: string;
+  lineNet: string;
+  originalSaleLineId?: string | null;
+  pointsAllocatedValue?: string | null;
+}
+interface PosSalePayload {
+  saleId: string;
+  saleNo: string;
+  locationId: string;
+  legalEntityId: string;
+  businessDate: string;
+  customerId: string | null;
+  invoiceNo?: string | null;
+  creditNoteNo?: string | null;
+  roundingAmount?: string;
+  originalSourceId?: string | null;
+  refundToStoreCredit?: string;
+  lines: PosLine[];
+  tenders?: { tenderType: string; amount: string }[];
+}
+interface ShippedPayload {
+  fulfilmentId: string;
+  fulfilmentNo: string;
+  orderId: string;
+  orderNo: string;
+  customerId: string | null;
+  fulfilmentLocationId: string;
+  businessDate: string;
+  lines: { orderLineId: string; skuId: string; qty: number }[];
+}
+interface TransferPayload {
+  transferNo: string;
+  fromLocationId: string;
+  toLocationId: string;
+  legalEntityId: string;
+  interGstin: boolean;
+  value: string;
+  lines: { lineId: string; skuId: string; qty: number | null }[];
+}
+
+/**
+ * GST tax documents (spec §4.16 Tax, §5.19.3): the register of invoices and credit notes per GSTIN.
+ * - POS numbers its own invoices and credit notes gap-free per GSTIN and store (§10.9); FIN registers them from
+ *   `pos.sale.completed` / `pos.return.completed` and cancels them on `pos.sale.voided`.
+ * - Online orders: FIN raises the GST invoice per fulfilment at dispatch (OD-30) from `om.fulfilment.shipped`,
+ *   numbered from the gap-free `ECOM_INVOICE` series of the dispatching GSTIN.
+ * - Inter-GSTIN stock transfers: a stock-transfer tax invoice (`TRANSFER_INVOICE` series), queued for an IRN.
+ * Each method returns the PostingInput for the document's journal; PostingService posts it (or parks it).
+ * Tax documents are kept 8 years from the end of the fiscal year and are never deleted (§13.4, AC-47).
+ */
+@Injectable()
+export class TaxDocumentService {
+  constructor(
+    @Inject(Db) private readonly db: Db,
+    @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(AccessService) private readonly access: AccessService,
+    @Inject(OrgService) private readonly org: OrgService,
+    @Inject(NumberingService) private readonly numbering: NumberingService,
+    @Inject(LedgerService) private readonly ledger: LedgerService,
+    @Inject(TaxConfigService) private readonly taxConfig: TaxConfigService,
+    @Inject(GstComplianceService) private readonly gst: GstComplianceService,
+  ) {}
+
+  // =====================================================================================================
+  // registration
+  // =====================================================================================================
+
+  private async gstinOf(taxRegistrationId: string | null | undefined, what: string): Promise<Gstin> {
+    const g = taxRegistrationId
+      ? await this.db.one<Gstin>(
+          `SELECT id, legal_entity_id, registration_no, state_code FROM org.tax_registration
+           WHERE id = $1 AND tax_type = 'IN_GST'`,
+          [taxRegistrationId],
+        )
+      : null;
+    if (!g)
+      throw AppError.rule('FIN_TAX_REGISTRATION_MISSING', `${what} has no GST registration`, {
+        taxRegistrationId: taxRegistrationId ?? null,
+      });
+    return g;
+  }
+
+  /** 8 years from the end of the fiscal year of the document date (§13.4). */
+  private async retainUntil(legalEntityId: string, date: string): Promise<string> {
+    const r = await this.db.one<{ end_date: string | null }>(
+      `SELECT to_char(max(end_date), 'YYYY-MM-DD') AS end_date FROM org.fiscal_period
+       WHERE legal_entity_id = $1 AND fiscal_year = (
+         SELECT fiscal_year FROM org.fiscal_period WHERE legal_entity_id = $1 AND $2::date BETWEEN start_date AND end_date
+         LIMIT 1)`,
+      [legalEntityId, date],
+    );
+    if (!r?.end_date)
+      throw AppError.rule('FISCAL_PERIOD_MISSING', `No fiscal period covers ${date}`, {
+        legalEntityId,
+        date,
+      });
+    const end = new Date(`${r.end_date}T00:00:00Z`);
+    end.setUTCFullYear(end.getUTCFullYear() + 8);
+    return end.toISOString().slice(0, 10);
+  }
+
+  async bySource(sourceType: string, sourceId: string, docKind: string): Promise<TaxDocRow | null> {
+    const r = await this.db.one<TaxDocRow>(
+      `SELECT * FROM tax.tax_document WHERE source_type = $1 AND source_id = $2 AND doc_kind = $3`,
+      [sourceType, sourceId, docKind],
+    );
+    return r ?? null;
+  }
+
+  /** Split a line's tax: CGST + SGST within the state of the GSTIN, IGST otherwise. */
+  private split(tax: Decimal, intra: boolean) {
+    if (!intra) return { cgst: Decimal.ZERO, sgst: Decimal.ZERO, igst: money(tax) };
+    const cgst = money(tax.div(2));
+    return { cgst, sgst: money(tax).sub(cgst), igst: Decimal.ZERO };
+  }
+
+  /** Insert the document and its lines once per source and kind (idempotent: a redelivery returns the first one). */
+  private async issue(d: DocDraft): Promise<{ doc: TaxDocRow; totals: TaxTotals }> {
+    const intra = d.placeOfSupplyState === d.gstin.state_code;
+    const lines = d.lines.map((l) => ({ ...l, ...this.split(l.tax, intra) }));
+    const totals: TaxTotals = {
+      taxable: Decimal.sum(lines.map((l) => money(l.taxable))),
+      cgst: Decimal.sum(lines.map((l) => l.cgst)),
+      sgst: Decimal.sum(lines.map((l) => l.sgst)),
+      igst: Decimal.sum(lines.map((l) => l.igst)),
+      gross: Decimal.ZERO,
+    };
+    totals.gross = totals.taxable.add(totals.cgst).add(totals.sgst).add(totals.igst);
+    const existing = await this.bySource(d.sourceType, d.sourceId, d.docKind);
+    if (existing) return { doc: existing, totals };
+    const rounding = d.rounding ?? Decimal.ZERO;
+    const doc = await insertRow<TaxDocRow>(this.db, 'tax.tax_document', {
+      legalEntityId: d.legalEntityId,
+      taxRegistrationId: d.gstin.id,
+      locationId: d.locationId,
+      docKind: d.docKind,
+      docNo: d.docNo,
+      docDate: d.docDate,
+      supplyType: d.supplyType,
+      channel: d.channel,
+      buyerName: d.buyerName ?? null,
+      buyerGstin: d.buyerGstin ?? null,
+      sellerState: d.gstin.state_code,
+      placeOfSupplyState: d.placeOfSupplyState,
+      sourceType: d.sourceType,
+      sourceId: d.sourceId,
+      sourceGroupId: d.sourceGroupId ?? null,
+      sourceEventId: d.sourceEventId,
+      originalTaxDocumentId: d.originalTaxDocumentId ?? null,
+      currency: d.currency,
+      taxableValue: totals.taxable.toFixed(4),
+      cgst: totals.cgst.toFixed(4),
+      sgst: totals.sgst.toFixed(4),
+      igst: totals.igst.toFixed(4),
+      rounding: rounding.toFixed(4),
+      total: totals.gross.add(rounding).toFixed(4),
+      einvoiceRequired: d.einvoiceRequired ?? false,
+      retainUntil: await this.retainUntil(d.legalEntityId, d.docDate),
+    });
+    let n = 0;
+    for (const l of lines)
+      await insertRow(this.db, 'tax.tax_document_line', {
+        taxDocumentId: doc.id,
+        lineNo: ++n,
+        sourceLineId: l.sourceLineId ?? null,
+        skuId: l.skuId ?? null,
+        description: l.description ?? null,
+        hsnCode: l.hsnCode ?? null,
+        qty: String(l.qty),
+        taxableValue: money(l.taxable).toFixed(4),
+        ratePct: l.ratePct.toFixed(4),
+        cgst: l.cgst.toFixed(4),
+        sgst: l.sgst.toFixed(4),
+        igst: l.igst.toFixed(4),
+      });
+    await this.audit.record({
+      action: 'create',
+      subjectType: TAX_DOC_SUBJECT,
+      subjectId: doc.id,
+      after: {
+        docKind: d.docKind,
+        docNo: d.docNo,
+        total: doc.total,
+        source: `${d.sourceType}:${d.sourceId}`,
+      },
+    });
+    if (doc.einvoice_required) await this.gst.queueEinvoice(doc.id);
+    return { doc, totals };
+  }
+
+  private gstAmounts(t: TaxTotals) {
+    return {
+      output_cgst: t.cgst.toFixed(4),
+      output_sgst: t.sgst.toFixed(4),
+      output_igst: t.igst.toFixed(4),
+    };
+  }
+
+  // ---------- POS (§6.7) ----------
+
+  /** `pos.sale.completed`: register the POS invoice; journal Dr tenders, Cr revenue + output GST. */
+  async fromPosSale(e: OutboxEvent): Promise<PostingInput | null> {
+    const p = e.payload as unknown as PosSalePayload;
+    if (!p.invoiceNo || !p.lines?.length) return null;
+    const loc = await this.org.location(p.locationId);
+    const gstin = await this.gstinOf(loc.taxRegistrationId, `Store ${loc.code}`);
+    const rounding = D(p.roundingAmount);
+    const { doc, totals } = await this.issue({
+      legalEntityId: p.legalEntityId,
+      gstin,
+      locationId: p.locationId,
+      docKind: 'tax_invoice',
+      docNo: p.invoiceNo,
+      docDate: p.businessDate,
+      supplyType: 'b2c',
+      channel: 'store',
+      placeOfSupplyState: loc.stateCode ?? gstin.state_code, // over-the-counter sale: the store's state
+      sourceType: 'pos.sale',
+      sourceId: p.saleId,
+      sourceEventId: e.id,
+      currency: 'INR',
+      rounding,
+      lines: p.lines.map((l) => ({
+        sourceLineId: l.lineId,
+        skuId: l.skuId,
+        hsnCode: l.hsnCode ?? null,
+        qty: l.qty,
+        taxable: D(l.taxableAmount ?? D(l.lineNet).sub(l.taxAmount)),
+        ratePct: D(l.taxRatePct),
+        tax: D(l.taxAmount),
+      })),
+    });
+    if (doc.status === 'cancelled') return null; // voided before the journal could post
+    const amounts: Record<string, string> = {
+      revenue: totals.taxable.toFixed(4),
+      ...this.gstAmounts(totals),
+      cash_rounding: rounding.toFixed(4),
+    };
+    let tendered = Decimal.ZERO;
+    for (const t of p.tenders ?? []) {
+      const role = `tender_${t.tenderType}`;
+      amounts[role] = D(amounts[role]).add(t.amount).toFixed(4);
+      tendered = tendered.add(t.amount);
+    }
+    // An exchange: the part of the bill settled by the returned goods' credit (see fromPosReturn).
+    amounts.exchange_clearing = totals.gross.add(rounding).sub(tendered).toFixed(4);
+    return {
+      legalEntityId: p.legalEntityId,
+      date: p.businessDate,
+      amounts,
+      dimensions: { locationId: p.locationId, channel: 'store', customerId: p.customerId },
+      sourceType: TAX_DOC_SUBJECT,
+      sourceId: doc.id,
+      narration: `POS invoice ${p.invoiceNo} (${p.saleNo})`,
+    };
+  }
+
+  /**
+   * `pos.return.completed`: register the credit note against the original invoice. Journal: Dr sales returns and
+   * output GST, Cr store credit (the refund, DQ 9.6), Cr points liability (the points share restored) and Cr exchange
+   * clearing for the credit used on the new lines of an exchange.
+   */
+  async fromPosReturn(e: OutboxEvent): Promise<PostingInput | null> {
+    const p = e.payload as unknown as PosSalePayload;
+    if (!p.creditNoteNo || !p.lines?.length) return null;
+    const loc = await this.org.location(p.locationId);
+    const gstin = await this.gstinOf(loc.taxRegistrationId, `Store ${loc.code}`);
+    const original = p.originalSourceId
+      ? await this.bySource('pos.sale', p.originalSourceId, 'tax_invoice')
+      : null;
+    const origLines = original
+      ? await this.db.query<{ source_line_id: string; hsn_code: string | null; rate_pct: string }>(
+          `SELECT source_line_id, hsn_code, rate_pct FROM tax.tax_document_line WHERE tax_document_id = $1`,
+          [original.id],
+        )
+      : [];
+    const { doc, totals } = await this.issue({
+      legalEntityId: p.legalEntityId,
+      gstin,
+      locationId: p.locationId,
+      docKind: 'credit_note',
+      docNo: p.creditNoteNo,
+      docDate: p.businessDate,
+      supplyType: 'b2c',
+      channel: 'store',
+      placeOfSupplyState: loc.stateCode ?? gstin.state_code,
+      sourceType: 'pos.sale',
+      sourceId: p.saleId,
+      sourceEventId: e.id,
+      originalTaxDocumentId: original?.id ?? null,
+      currency: 'INR',
+      lines: p.lines.map((l) => {
+        const o = origLines.find((x) => x.source_line_id === l.originalSaleLineId);
+        const taxable = D(l.lineNet).sub(l.taxAmount);
+        return {
+          sourceLineId: l.lineId,
+          skuId: l.skuId,
+          hsnCode: o?.hsn_code ?? null,
+          qty: l.qty,
+          taxable,
+          ratePct: o
+            ? D(o.rate_pct)
+            : taxable.isZero()
+              ? Decimal.ZERO
+              : D(l.taxAmount).mul(100).div(taxable).round(2),
+          tax: D(l.taxAmount),
+        };
+      }),
+    });
+    const refund = D(p.refundToStoreCredit);
+    const points = Decimal.sum(p.lines.map((l) => D(l.pointsAllocatedValue).abs()));
+    return {
+      legalEntityId: p.legalEntityId,
+      date: p.businessDate,
+      amounts: {
+        sales_returns: totals.taxable.toFixed(4),
+        ...this.gstAmounts(totals),
+        store_credit_liability: refund.toFixed(4),
+        points_liability: points.toFixed(4),
+        exchange_clearing: totals.gross.sub(refund).sub(points).toFixed(4),
+      },
+      dimensions: { locationId: p.locationId, channel: 'store', customerId: p.customerId },
+      sourceType: TAX_DOC_SUBJECT,
+      sourceId: doc.id,
+      narration: `POS credit note ${p.creditNoteNo} (${p.saleNo})`,
+    };
+  }
+
+  /** `pos.sale.voided` (§6.7 Void): the tax document is cancelled and its journal reversed. */
+  async onPosVoided(e: OutboxEvent): Promise<void> {
+    const p = e.payload as { saleId: string };
+    const doc = await this.bySource('pos.sale', p.saleId, 'tax_invoice');
+    if (!doc || doc.status === 'cancelled') return;
+    await updateRow(this.db, 'tax.tax_document', doc.id, {
+      status: 'cancelled',
+      cancelledAt: new Date(),
+      cancelReason: 'POS sale voided',
+    });
+    await this.audit.record({
+      action: 'state_change',
+      subjectType: TAX_DOC_SUBJECT,
+      subjectId: doc.id,
+      before: { status: 'issued' },
+      after: { status: 'cancelled', reason: 'POS sale voided' },
+    });
+    const j = await this.db.one<{ id: string }>(
+      `SELECT id FROM fin.journal_entry WHERE source_type = $1 AND source_id = $2 AND status = 'posted' AND kind = 'auto'`,
+      [TAX_DOC_SUBJECT, doc.id],
+    );
+    if (j)
+      await this.ledger.reverseInternal(j.id, istDate(e.occurredAt), 'POS sale voided', `void:${doc.id}`);
+  }
+
+  // ---------- online orders (§6.8) ----------
+
+  /** `om.order.paid`: the captured payment is a customer advance until the invoice at dispatch. */
+  async fromOrderPaid(e: OutboxEvent): Promise<PostingInput | null> {
+    const p = e.payload as {
+      orderId: string;
+      orderNo: string;
+      customerId: string | null;
+      amount: string;
+      currency: string;
+      lines: { locationId: string | null }[];
+    };
+    // The event carries the lines as they were before allocation; the fulfilment location is read back.
+    const locationId =
+      p.lines.find((l) => l.locationId)?.locationId ??
+      (
+        await this.db.one<{ fulfilment_location_id: string }>(
+          `SELECT fulfilment_location_id FROM rpt.fin_online_order_line
+           WHERE order_id = $1 AND fulfilment_location_id IS NOT NULL LIMIT 1`,
+          [p.orderId],
+        )
+      )?.fulfilment_location_id;
+    if (!locationId) return null;
+    const loc = await this.org.location(locationId);
+    return {
+      legalEntityId: loc.legalEntityId,
+      date: istDate(e.occurredAt),
+      currency: p.currency,
+      amounts: { gateway_clearing: p.amount, customer_advance: p.amount },
+      dimensions: { channel: 'online', customerId: p.customerId },
+      sourceType: 'om.online_order',
+      sourceId: p.orderId,
+      narration: `Online order ${p.orderNo} paid`,
+    };
+  }
+
+  /**
+   * `om.fulfilment.shipped`: raise the GST tax invoice for the shipped lines (ECOM_INVOICE series of the dispatching
+   * GSTIN), place of supply = ship-to state. The order's shipping charge goes on its first invoice, tax-inclusive at
+   * the highest line rate [ASM OD-30: composite supply, principal supply rate]. Journal: Dr customer advance,
+   * Cr revenue, shipping income and output GST.
+   */
+  async fromShipment(e: OutboxEvent): Promise<PostingInput | null> {
+    const p = e.payload as unknown as ShippedPayload;
+    if (!p.lines?.length) return null;
+    const loc = await this.org.location(p.fulfilmentLocationId);
+    const gstin = await this.gstinOf(loc.taxRegistrationId, `Location ${loc.code}`);
+    let doc = await this.bySource('om.fulfilment', p.fulfilmentId, 'tax_invoice');
+    const order = await this.db.one<{
+      ship_to_name: string;
+      place_of_supply_state: string;
+      currency: string;
+      shipping_charge: string;
+    }>(`SELECT * FROM rpt.fin_online_order WHERE id = $1`, [p.orderId]);
+    if (!order) throw AppError.notFound('Online order', p.orderId);
+    const rows = await this.db.query<{
+      id: string;
+      sku_id: string;
+      qty: number;
+      tax_rate_pct: string;
+      tax_amount: string;
+      line_total: string;
+      hsn_code: string | null;
+    }>(
+      `SELECT l.*, t.hsn_code FROM rpt.fin_online_order_line l LEFT JOIN rpt.fin_sku_tax t ON t.sku_id = l.sku_id
+       WHERE l.id = ANY($1::uuid[])`,
+      [p.lines.map((l) => l.orderLineId)],
+    );
+    const lines: DocLine[] = rows.map((r) => ({
+      sourceLineId: r.id,
+      skuId: r.sku_id,
+      hsnCode: r.hsn_code,
+      qty: r.qty,
+      taxable: D(r.line_total).sub(r.tax_amount),
+      ratePct: D(r.tax_rate_pct),
+      tax: D(r.tax_amount),
+    }));
+    const firstForOrder = !(await this.db.one(
+      `SELECT 1 FROM tax.tax_document WHERE source_group_id = $1 AND source_type = 'om.fulfilment' AND source_id <> $2`,
+      [p.orderId, p.fulfilmentId],
+    ));
+    let shippingTaxable = Decimal.ZERO;
+    if (firstForOrder && D(order.shipping_charge).gt(0)) {
+      const rate = lines.reduce((m, l) => Decimal.max(m, l.ratePct), Decimal.ZERO);
+      const gross = D(order.shipping_charge);
+      shippingTaxable = money(gross.div(Decimal.of(1).add(rate.div(100))));
+      lines.push({
+        description: 'Shipping',
+        hsnCode: '996812', // SAC: courier services [ASM]
+        qty: 1,
+        taxable: shippingTaxable,
+        ratePct: rate,
+        tax: gross.sub(shippingTaxable),
+      });
+    }
+    let totals: TaxTotals;
+    if (!doc) {
+      const docNo = await this.numbering.next(ECOM_INVOICE, {
+        legalEntityId: loc.legalEntityId,
+        taxRegistrationId: gstin.id,
+        date: p.businessDate,
+      });
+      ({ doc, totals } = await this.issue({
+        legalEntityId: loc.legalEntityId,
+        gstin,
+        locationId: loc.id,
+        docKind: 'tax_invoice',
+        docNo,
+        docDate: p.businessDate,
+        supplyType: 'b2c',
+        channel: 'online',
+        buyerName: order.ship_to_name,
+        placeOfSupplyState: order.place_of_supply_state,
+        sourceType: 'om.fulfilment',
+        sourceId: p.fulfilmentId,
+        sourceGroupId: p.orderId,
+        sourceEventId: e.id,
+        currency: order.currency,
+        lines,
+      }));
+    } else {
+      totals = await this.totalsOf(doc);
+      shippingTaxable = D(
+        (
+          await this.db.one<{ v: string }>(
+            `SELECT coalesce(sum(taxable_value), 0) AS v FROM tax.tax_document_line WHERE tax_document_id = $1 AND sku_id IS NULL`,
+            [doc.id],
+          )
+        )?.v,
+      );
+    }
+    return {
+      legalEntityId: loc.legalEntityId,
+      date: p.businessDate,
+      currency: order.currency,
+      amounts: {
+        customer_advance: D(doc.total).toFixed(4),
+        revenue: totals.taxable.sub(shippingTaxable).toFixed(4),
+        shipping_income: shippingTaxable.toFixed(4),
+        ...this.gstAmounts(totals),
+      },
+      dimensions: { locationId: loc.id, channel: 'online', customerId: p.customerId },
+      sourceType: TAX_DOC_SUBJECT,
+      sourceId: doc.id,
+      narration: `Online invoice ${doc.doc_no} (${p.orderNo} / ${p.fulfilmentNo})`,
+    };
+  }
+
+  private async totalsOf(doc: TaxDocRow): Promise<TaxTotals> {
+    const t = {
+      taxable: D(doc.taxable_value),
+      cgst: D(doc.cgst),
+      sgst: D(doc.sgst),
+      igst: D(doc.igst),
+      gross: Decimal.ZERO,
+    };
+    t.gross = t.taxable.add(t.cgst).add(t.sgst).add(t.igst);
+    return t;
+  }
+
+  // ---------- inter-GSTIN stock transfers ----------
+
+  /**
+   * `inv.transfer.dispatched` between two GSTINs: a stock-transfer tax invoice at transfer value (stock cost, OD-30
+   * [ASM]), the rate per HSN slab on the average unit value [ASM], queued for an IRN. Journal: Dr input tax (credit at
+   * the receiving GSTIN), Cr output GST.
+   */
+  async fromTransfer(e: OutboxEvent): Promise<PostingInput | null> {
+    const p = e.payload as unknown as TransferPayload;
+    if (!p.interGstin) return null;
+    const lines = p.lines.filter((l) => (l.qty ?? 0) > 0);
+    const totalQty = lines.reduce((s, l) => s + (l.qty ?? 0), 0);
+    if (!totalQty || D(p.value).lte(0)) return null;
+    const from = await this.org.location(p.fromLocationId);
+    const to = await this.org.location(p.toLocationId);
+    const gstin = await this.gstinOf(from.taxRegistrationId, `Location ${from.code}`);
+    const buyer = await this.gstinOf(to.taxRegistrationId, `Location ${to.code}`);
+    const date = istDate(e.occurredAt);
+    let doc = await this.bySource('inv.transfer_order', e.aggregateId, 'tax_invoice');
+    let totals: TaxTotals;
+    if (!doc) {
+      const tax = await this.db.query<{
+        sku_id: string;
+        hsn_code_id: string | null;
+        hsn_code: string | null;
+      }>(`SELECT sku_id, hsn_code_id, hsn_code FROM rpt.fin_sku_tax WHERE sku_id = ANY($1::uuid[])`, [
+        lines.map((l) => l.skuId),
+      ]);
+      const unit = D(p.value).div(totalQty);
+      const docLines: DocLine[] = [];
+      let left = money(D(p.value));
+      for (const [i, l] of lines.entries()) {
+        const t = tax.find((x) => x.sku_id === l.skuId);
+        if (!t?.hsn_code_id)
+          throw AppError.rule('TAX_RULE_MISSING', 'SKU has no HSN code', { skuId: l.skuId });
+        const taxable = i === lines.length - 1 ? left : money(unit.mul(l.qty ?? 0));
+        left = left.sub(taxable);
+        const rate = await this.taxConfig.rateFor(t.hsn_code_id, unit, date);
+        docLines.push({
+          sourceLineId: l.lineId,
+          skuId: l.skuId,
+          hsnCode: t.hsn_code,
+          qty: l.qty ?? 0,
+          taxable,
+          ratePct: rate.ratePct,
+          tax: money(taxable.mul(rate.ratePct).div(100)),
+        });
+      }
+      const docNo = await this.numbering.next(TRANSFER_INVOICE, {
+        legalEntityId: from.legalEntityId,
+        taxRegistrationId: gstin.id,
+        date,
+      });
+      ({ doc, totals } = await this.issue({
+        legalEntityId: from.legalEntityId,
+        gstin,
+        locationId: from.id,
+        docKind: 'tax_invoice',
+        docNo,
+        docDate: date,
+        supplyType: 'stock_transfer',
+        channel: null,
+        buyerName: to.code,
+        buyerGstin: buyer.registration_no,
+        placeOfSupplyState: buyer.state_code,
+        sourceType: 'inv.transfer_order',
+        sourceId: e.aggregateId,
+        sourceEventId: e.id,
+        currency: 'INR',
+        einvoiceRequired: (await this.ledger.setting(from.legalEntityId, 'gst.einvoice_enabled')) === 'true',
+        lines: docLines,
+      }));
+      await this.gst.linkEwayBill('inv.transfer_order', e.aggregateId, doc.id);
+    } else totals = await this.totalsOf(doc);
+    return {
+      legalEntityId: from.legalEntityId,
+      date: doc.doc_date,
+      amounts: {
+        input_tax: totals.cgst.add(totals.sgst).add(totals.igst).toFixed(4),
+        ...this.gstAmounts(totals),
+      },
+      dimensions: { locationId: from.id },
+      sourceType: TAX_DOC_SUBJECT,
+      sourceId: doc.id,
+      narration: `Stock transfer invoice ${doc.doc_no} (${p.transferNo})`,
+    };
+  }
+
+  // =====================================================================================================
+  // queries
+  // =====================================================================================================
+
+  async list(q: z.infer<typeof S.TaxDocumentListQuery>) {
+    const f = await this.access.scopeFilter('fin.tax.view');
+    const p: unknown[] = [];
+    const where = [scopeSql(f, 'd.legal_entity_id', 'd.location_id', p)];
+    if (q.legalEntityId) where.push(`d.legal_entity_id = $${p.push(q.legalEntityId)}`);
+    if (q.docKind) where.push(`d.doc_kind = $${p.push(q.docKind)}`);
+    if (q.sourceType) where.push(`d.source_type = $${p.push(q.sourceType)}`);
+    if (q.sourceId) where.push(`d.source_id = $${p.push(q.sourceId)}`);
+    if (q.from) where.push(`d.doc_date >= $${p.push(q.from)}`);
+    if (q.to) where.push(`d.doc_date <= $${p.push(q.to)}`);
+    p.push(q.limit);
+    return this.db
+      .query(
+        `SELECT d.id, d.legal_entity_id, d.location_id, g.registration_no AS gstin, d.doc_kind, d.doc_no, d.doc_date,
+                d.supply_type, d.channel, d.source_type, d.source_id, d.taxable_value, d.cgst, d.sgst, d.igst, d.total,
+                d.status, d.retain_until
+         FROM tax.tax_document d JOIN org.tax_registration g ON g.id = d.tax_registration_id
+         WHERE ${where.join(' AND ')} ORDER BY d.doc_date DESC, d.doc_no DESC LIMIT $${p.length}`,
+        p,
+      )
+      .then(toApiAll);
+  }
+
+  async get(id: string) {
+    const d = await this.db.one<TaxDocRow & { location_id: string | null; tax_registration_id: string }>(
+      `SELECT d.*, g.registration_no AS gstin FROM tax.tax_document d JOIN org.tax_registration g ON g.id = d.tax_registration_id
+       WHERE d.id = $1`,
+      [id],
+    );
+    if (!d) throw AppError.notFound('Tax document', id);
+    await this.access.assert('fin.tax.view', { legalEntityId: d.legal_entity_id, locationId: d.location_id });
+    const lines = await this.db.query(
+      `SELECT * FROM tax.tax_document_line WHERE tax_document_id = $1 ORDER BY line_no`,
+      [id],
+    );
+    const journals = await this.db.query(
+      `SELECT id, journal_no, journal_date, status, kind FROM fin.journal_entry WHERE source_type = $1 AND source_id = $2
+       ORDER BY created_at`,
+      [TAX_DOC_SUBJECT, id],
+    );
+    const einvoice = await this.db.one(`SELECT * FROM tax.einvoice_record WHERE tax_document_id = $1`, [id]);
+    return {
+      ...toApi(d),
+      lines: toApiAll(lines),
+      journals: toApiAll(journals),
+      einvoice: einvoice ? toApi(einvoice) : null,
+    };
+  }
+}

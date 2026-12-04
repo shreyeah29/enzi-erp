@@ -1,17 +1,36 @@
 import { Inject, Module, type OnModuleInit } from '@nestjs/common';
 import { Scheduler } from '../../platform/jobs/scheduler.js';
+import { EventBus } from '../../platform/outbox/event-bus.js';
 import { ApprovalService } from '../../platform/wf/approval.service.js';
 import { ApService } from './ap.service.js';
 import { CloseService, WRITE_OFF_SUBJECT } from './close.service.js';
+import { AccountingExportService } from './accounting-export.service.js';
 import { FinController } from './fin.controller.js';
+import { FinTaxController } from './fin-tax.controller.js';
+import { GstComplianceService } from './gst-compliance.service.js';
+import { GST_PROVIDER, SandboxGstProvider } from './gst-provider.port.js';
 import { IntercompanyService } from './intercompany.service.js';
 import { JOURNAL_SUBJECT, LedgerService } from './ledger.service.js';
 import { PaymentRunService, RUN_SUBJECT } from './payment-run.service.js';
 import { POSTING_RULE_SUBJECT, PostingService } from './posting.service.js';
 import { FinReportService } from './report.service.js';
+import { SettlementService } from './settlement.service.js';
 import { SupplierDirectory } from './supplier-directory.js';
 import { TaxConfigController } from './tax-config.controller.js';
 import { TaxConfigService } from './tax-config.service.js';
+import { TaxDocumentService } from './tax-document.service.js';
+
+interface SessionReconciled {
+  sessionId: string;
+  sessionNo: string;
+  locationId: string;
+  legalEntityId: string;
+  businessDate: string;
+  counts: { tenderType: string; difference: string }[];
+}
+
+/** Tenders whose session differences post to cash over / short (store credit and points are system-only, §6.13). */
+const COUNTED_TENDERS = new Set(['cash', 'card', 'upi']);
 
 interface ExpenseClaimApproved {
   claimNo?: string;
@@ -24,10 +43,12 @@ interface ExpenseClaimApproved {
 /**
  * FIN: Finance & Tax (spec §4.16). Tax masters (M1) plus the M3 ledger: chart of accounts, posting rules and journals,
  * AP with payment runs and realised FX, month-end revaluation, intercompany invoices, landed-cost postings, write-offs,
- * the period-close checklist and reports.
+ * the period-close checklist and reports. M4: GST tax documents for POS sales and returns, online shipments and
+ * inter-GSTIN transfers with their journals; the GST provider queue (IRN, e-way bill) and the transfer dispatch guard;
+ * settlements; POS session differences; the accounting export.
  */
 @Module({
-  controllers: [TaxConfigController, FinController],
+  controllers: [TaxConfigController, FinController, FinTaxController],
   providers: [
     TaxConfigService,
     LedgerService,
@@ -38,6 +59,12 @@ interface ExpenseClaimApproved {
     CloseService,
     FinReportService,
     SupplierDirectory,
+    TaxDocumentService,
+    GstComplianceService,
+    SettlementService,
+    AccountingExportService,
+    // [ASM OD-30] No GST provider is chosen: the sandbox adapter generates fake IRNs and e-way bill numbers.
+    { provide: GST_PROVIDER, useFactory: () => new SandboxGstProvider() },
   ],
   exports: [
     TaxConfigService,
@@ -47,6 +74,10 @@ interface ExpenseClaimApproved {
     PaymentRunService,
     IntercompanyService,
     CloseService,
+    TaxDocumentService,
+    GstComplianceService,
+    SettlementService,
+    GST_PROVIDER,
   ],
 })
 export class FinModule implements OnModuleInit {
@@ -57,6 +88,10 @@ export class FinModule implements OnModuleInit {
     @Inject(PostingService) private readonly posting: PostingService,
     @Inject(PaymentRunService) private readonly runs: PaymentRunService,
     @Inject(CloseService) private readonly closing: CloseService,
+    @Inject(TaxDocumentService) private readonly taxDocs: TaxDocumentService,
+    @Inject(GstComplianceService) private readonly gst: GstComplianceService,
+    @Inject(SettlementService) private readonly settlements: SettlementService,
+    @Inject(EventBus) private readonly bus: EventBus,
   ) {}
 
   onModuleInit() {
@@ -90,6 +125,50 @@ export class FinModule implements OnModuleInit {
         sourceId: e.aggregateId,
         narration: `Expense claim ${p.claimNo ?? e.aggregateId}`,
       };
+    });
+
+    // ---------- M4: sales tax documents and their journals (§6.7, §6.8) ----------
+    this.posting.subscribe('pos.sale.completed', (e) => this.taxDocs.fromPosSale(e));
+    this.posting.subscribe('pos.return.completed', (e) => this.taxDocs.fromPosReturn(e));
+    this.bus.subscribe('pos.sale.voided', 'fin.tax_document', (e) => this.taxDocs.onPosVoided(e));
+    this.posting.subscribe('om.order.paid', (e) => this.taxDocs.fromOrderPaid(e));
+    this.posting.subscribe('om.fulfilment.shipped', (e) => this.taxDocs.fromShipment(e));
+    this.posting.subscribe('inv.transfer.dispatched', (e) => this.taxDocs.fromTransfer(e));
+
+    // §6.13 step 5: after HO reconciliation, session differences post to cash over / short.
+    // [ASM] Dated on the session's business date; card / UPI differences post against their clearing accounts.
+    this.posting.subscribe('pos.session.reconciled', (e) => {
+      const p = e.payload as unknown as SessionReconciled;
+      const amounts: Record<string, string> = {};
+      let total = 0;
+      for (const c of p.counts ?? []) {
+        if (!COUNTED_TENDERS.has(c.tenderType) || Number(c.difference) === 0) continue;
+        amounts[`tender_${c.tenderType}`] = c.difference;
+        total += Math.round(Number(c.difference) * 10_000);
+      }
+      if (!Object.keys(amounts).length) return null;
+      amounts.cash_over_short = (-total / 10_000).toFixed(4);
+      return {
+        legalEntityId: p.legalEntityId,
+        date: p.businessDate,
+        amounts,
+        dimensions: { locationId: p.locationId, channel: 'store' },
+        sourceType: 'pos.session',
+        sourceId: p.sessionId,
+        narration: `Session ${p.sessionNo} cash differences`,
+      };
+    });
+
+    this.closing.registerCheck('settlements_matched', 'Settlement batches are matched', (le, period) =>
+      this.settlements.closeCheck(le, period),
+    );
+
+    // I7: the e-way bill dispatch guard (GstComplianceService.assertDispatchAllowed) is registered by InvModule with
+    // TransferService.registerDispatchGuard: FIN cannot depend on INV (INV -> PIM -> FIN already form a chain).
+    this.scheduler.register({
+      code: 'fin.gst_provider_queue',
+      every: 60_000,
+      run: async () => this.gst.processQueue(),
     });
 
     this.scheduler.register({
