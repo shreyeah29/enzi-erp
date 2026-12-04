@@ -214,17 +214,13 @@ describe('AC-18 documents and bill of entry gate customs clearance', () => {
 
     // The bill of entry (Finance enters duty, §4.7 (f) / §11.3: not the Logistics Coordinator); its duty components
     // become charges payable by IN.
-    const byCoordinator = await h
-      .http()
-      .put(`${LGX}/shipments/${s.id}/customs-entry`)
-      .set(w.lc.auth)
-      .send({
-        billOfEntryNo: 'BE-LC-1',
-        beDate: today(),
-        portCode: 'INNSA1',
-        assessableValueInr: '1',
-        bcdAmount: '1',
-      });
+    const byCoordinator = await h.http().put(`${LGX}/shipments/${s.id}/customs-entry`).set(w.lc.auth).send({
+      billOfEntryNo: 'BE-LC-1',
+      beDate: today(),
+      portCode: 'INNSA1',
+      assessableValueInr: '1',
+      bcdAmount: '1',
+    });
     expect(byCoordinator.status).toBe(403);
     await customsEntry(h, w, s.id);
     const lc = await h.http().get(`${LGX}/shipments/${s.id}/landed-cost`).set(w.fc.auth).expect(200);
