@@ -218,7 +218,9 @@ export class CloseService {
   }
 
   /** Job: on the first days of a month, revalue last month for entities with a chart of accounts (if not done). */
-  async revalueDue(today = new Date().toISOString().slice(0, 10)): Promise<number> {
+  async revalueDue(
+    today = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10),
+  ): Promise<number> {
     const d = new Date(`${today}T00:00:00Z`);
     const periodEnd = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 0)).toISOString().slice(0, 10);
     const les = await this.db.query<{ legal_entity_id: string }>(

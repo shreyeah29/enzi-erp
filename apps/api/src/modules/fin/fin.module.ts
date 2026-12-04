@@ -181,7 +181,7 @@ export class FinModule implements OnModuleInit {
       code: 'fin.fx_revaluation',
       dailyAt: '03:00',
       run: async () => {
-        const today = new Date().toISOString().slice(0, 10);
+        const today = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
         if (Number(today.slice(8, 10)) > 3) return { skipped: true };
         return { revalued: await this.closing.revalueDue(today) };
       },

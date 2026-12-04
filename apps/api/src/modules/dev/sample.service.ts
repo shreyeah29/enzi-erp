@@ -210,7 +210,7 @@ export class SampleService {
       const s = await lockRow<SampleRow>(this.db, 'dev.sample', id, 'Sample');
       const r = sampleLifecycle.transition(s.status, 'receive');
       if (!r.ok) throw AppError.rule(r.code, r.message, r.details);
-      const receivedOn = v.receivedOn ?? new Date().toISOString().slice(0, 10);
+      const receivedOn = v.receivedOn ?? new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
       const row = await updateRow(this.db, 'dev.sample', id, { status: r.value, receivedOn });
       await this.audit.record({
         action: 'state_change',

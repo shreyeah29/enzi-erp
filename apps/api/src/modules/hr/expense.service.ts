@@ -156,7 +156,7 @@ export class ExpenseService {
         claimNo: `EXP-${String(seq!.n).padStart(6, '0')}`,
         employeeId: e.id,
         tripId: v.tripId ?? null,
-        claimDate: v.claimDate ?? new Date().toISOString().slice(0, 10),
+        claimDate: v.claimDate ?? new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10),
         baseCurrency: le.functionalCurrency,
         description: v.description,
       });

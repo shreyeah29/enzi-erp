@@ -24,8 +24,10 @@ export class WmsReportService {
   }
 
   private range(q: z.infer<typeof S.ReportQuery>) {
-    const to = q.to ?? new Date().toISOString().slice(0, 10);
-    const from = q.from ?? new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10);
+    // Business dates are IST (the queries compare IST dates), so the defaults must be IST too.
+    const ist = (t: number) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const to = q.to ?? ist(Date.now());
+    const from = q.from ?? ist(Date.now() - 30 * 86400_000);
     return { from, to };
   }
 

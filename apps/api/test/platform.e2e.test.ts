@@ -475,11 +475,12 @@ describe('files', () => {
     expect(years).toBeLessThan(2.1);
     // Simulate two years passing for `old` and `held`; put `held` on legal hold.
     await h.db.query(
-      `UPDATE doc.file_object SET delete_after = (now() - interval '1 day')::date WHERE id = ANY($1)`,
+      `UPDATE doc.file_object SET delete_after = (now() - interval '3 days')::date WHERE id = ANY($1)`,
       [[old.id, held.id]],
     );
     await h.db.query(`UPDATE doc.file_object SET legal_hold = true WHERE id = $1`, [held.id]);
-    await h.app.get(FilesService).purgeExpired();
+    // The purge takes 500 per run; drain any backlog the shared test database has accumulated.
+    for (let i = 0; i < 50 && (await h.app.get(FilesService).purgeExpired()) > 0; i++);
     const rows = await h.db.query<{ id: string; status: string }>(
       `SELECT id, status FROM doc.file_object WHERE id = ANY($1)`,
       [[fresh.id, old.id, held.id]],
