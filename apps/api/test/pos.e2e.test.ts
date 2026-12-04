@@ -262,7 +262,7 @@ describe('W7 retail sale: effects on stock, loyalty and events', () => {
     expect(done.body.lines[0].pointsAllocatedValue).toBe('10.0000');
   });
 
-  it('refuses store credit until RTN provides it', async () => {
+  it("refuses store credit beyond the customer's balance (RTN ledger)", async () => {
     const saleId = await cart(h, w, sessionId);
     await post(h, w.staff, `/sales/${saleId}/customer`, { phone: ph }).expect(200);
     await post(h, w.staff, `/sales/${saleId}/lines`, { skuId: skus[2]!.id, qty: 1 }).expect(200);
@@ -270,7 +270,7 @@ describe('W7 retail sale: effects on stock, loyalty and events', () => {
       tenderType: 'store_credit',
       amount: '100',
     });
-    expect(r.body.code).toBe('POS_STORE_CREDIT_UNAVAILABLE');
+    expect(r.body.code).toBe('POS_STORE_CREDIT_INSUFFICIENT');
   });
 
   it('returns to store credit with a credit note and exchanges a size in one transaction', async () => {

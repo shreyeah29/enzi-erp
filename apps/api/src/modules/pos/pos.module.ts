@@ -6,27 +6,29 @@ import { CloseService, FinModule } from '../fin/index.js';
 import { InvModule } from '../inv/index.js';
 import { PimModule } from '../pim/index.js';
 import { RplModule } from '../rpl/index.js';
+import { RtnModule, StoreCreditService } from '../rtn/index.js';
 import { NoPriceFieldsInterceptor, PosAdminController, PosStoreController } from './pos.controller.js';
 import { RegisterService } from './register.service.js';
 import { SaleService, VOID_SUBJECT } from './sale.service.js';
 import { SessionService } from './session.service.js';
-import { NoStoreCredit, STORE_CREDIT_PORT } from './store-credit.port.js';
+import { STORE_CREDIT_PORT } from './store-credit.port.js';
 
 /**
  * POS: Store Retail / ENZI Store backend (spec §4.11, §10). Registers on enrolled devices, sessions with blind-count
  * close (AC-29), online-only sales (AC-28) with no discount or price override (AC-27), returns and exchanges, receipts.
  * Registers the POS_SALE_VOID approval handler and the FIN close check `pos_sessions_reconciled`.
- * Store credit is a port that RTN implements; until then `NoStoreCredit` refuses the tender.
+ * Store credit is a port implemented by RTN (`StoreCreditService`).
  */
 @Module({
-  imports: [CrmModule, CtlModule, FinModule, InvModule, PimModule, RplModule],
+  imports: [CrmModule, CtlModule, FinModule, InvModule, PimModule, RplModule, RtnModule],
   controllers: [PosStoreController, PosAdminController],
   providers: [
     RegisterService,
     SessionService,
     SaleService,
     NoPriceFieldsInterceptor,
-    { provide: STORE_CREDIT_PORT, useClass: NoStoreCredit },
+    // RTN owns the store-credit ledger and implements the port (`NoStoreCredit` remains for a build without RTN).
+    { provide: STORE_CREDIT_PORT, useExisting: StoreCreditService },
   ],
   exports: [RegisterService, SessionService, SaleService, STORE_CREDIT_PORT],
 })

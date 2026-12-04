@@ -38,7 +38,7 @@ const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
     // [ASM OD-24] Courier aggregator not chosen: a local courier adapter sits behind the port.
     { provide: COURIER, useClass: FakeCourier },
   ],
-  exports: [OrderService, FulfilmentService, CatalogueService, PAYMENT_GATEWAY, COURIER],
+  exports: [OrderService, FulfilmentService, CatalogueService, CustomerSession, PAYMENT_GATEWAY, COURIER],
 })
 export class OmsModule implements OnModuleInit {
   constructor(

@@ -2,6 +2,10 @@
  * OMS public API (spec §4.12). Other modules use only these exports.
  *
  * - `OrderService.view(orderId)`, `cancelLines(orderId, lineIds, {initiatedBy, reasonCode, note})` (CS / RTN).
+ * - RTN (§6.9): `OrderService.returnable({orderId | orderNo}, customerId?)`, `markLinesReturned(orderId, lineIds)`,
+ *   `createExchangeOrder(...)` (held: unpaid, unreserved), `releaseExchangeOrder(orderId)`,
+ *   `cancelExchangeOrder(orderId, note)`, `notifyReturn(orderId, 'returnReceived' | 'refundIssued', vars)`.
+ * - `CustomerSession.require(headers)`: the storefront customer token (for `/commerce/me/...` routes of other modules).
  * - `FulfilmentService.get(id)`, `forOrder(orderId)`.
  * - `PAYMENT_GATEWAY` / `COURIER` ports (spec §9.1) with the local `FakePaymentGateway` / `FakeCourier` adapters.
  *
@@ -15,6 +19,7 @@ export { OmsModule } from './oms.module.js';
 export { OrderService } from './order.service.js';
 export { FulfilmentService } from './fulfilment.service.js';
 export { CatalogueService } from './catalogue.service.js';
+export { CustomerSession } from './customer-session.js';
 export {
   PAYMENT_GATEWAY,
   COURIER,

@@ -654,4 +654,255 @@ export class OrderService {
       ),
     );
   }
+
+  // =====================================================================================================
+  // returns and exchanges: public API for RTN (spec §6.9 W9) [additive]
+  // =====================================================================================================
+  /**
+   * An order and its lines with the delivery facts RTN needs for a return: the live fulfilment of each line (the
+   * document CRM earned on), its warehouse and delivery time. `customerId` limits it to the customer's own order.
+   */
+  async returnable(ref: { orderId?: string; orderNo?: string }, customerId?: string) {
+    const o = await this.db.one<OrderRow>(
+      ref.orderId
+        ? `SELECT * FROM om.online_order WHERE id = $1`
+        : `SELECT * FROM om.online_order WHERE order_no = $1`,
+      [ref.orderId ?? ref.orderNo],
+    );
+    if (!o || (customerId && o.customer_id !== customerId))
+      throw AppError.notFound('Order', ref.orderNo ?? ref.orderId);
+    const lines = await this.db.query(
+      `SELECT l.id, l.line_no, l.sku_id, l.style_colour_id, l.qty, l.unit_price, l.tax_rate_pct, l.tax_amount, l.line_total,
+              l.points_allocated_value, l.status, f.id AS fulfilment_id, f.fulfilment_no, f.location_id AS fulfilment_location_id,
+              f.delivered_at
+       FROM om.order_line l
+       LEFT JOIN LATERAL (
+         SELECT f.* FROM om.fulfilment_line fl JOIN om.fulfilment f ON f.id = fl.fulfilment_id
+         WHERE fl.order_line_id = l.id AND fl.status = 'active' AND f.status <> 'cancelled'
+         ORDER BY f.created_at DESC LIMIT 1) f ON true
+       WHERE l.order_id = $1 ORDER BY l.line_no`,
+      [o.id],
+    );
+    return {
+      order: {
+        id: o.id,
+        orderNo: o.order_no,
+        customerId: o.customer_id,
+        status: o.status,
+        isMemberPriced: o.is_member_priced,
+        currency: o.currency,
+      },
+      lines: toApiAll<{
+        id: string;
+        lineNo: number;
+        skuId: string;
+        styleColourId: string;
+        qty: number;
+        unitPrice: string;
+        taxRatePct: string;
+        taxAmount: string;
+        lineTotal: string;
+        pointsAllocatedValue: string;
+        status: LineRow['status'];
+        fulfilmentId: string | null;
+        fulfilmentNo: string | null;
+        fulfilmentLocationId: string | null;
+        deliveredAt: Date | null;
+      }>(lines),
+    };
+  }
+
+  /** RTN completed the return of these lines: shipped / delivered → returned, and the order follows. */
+  async markLinesReturned(orderId: string, lineIds: string[]) {
+    return this.db.tx(async () => {
+      await this.core.lockOrder(orderId);
+      for (const id of [...new Set(lineIds)]) {
+        const l = await this.db.one<LineRow>(
+          `SELECT * FROM om.order_line WHERE id = $1 AND order_id = $2 FOR UPDATE`,
+          [id, orderId],
+        );
+        if (!l) throw AppError.notFound('Order line', id);
+        if (l.status !== 'returned') await this.core.moveLine(l, 'return');
+      }
+      return this.core.syncOrderStatus(orderId);
+    });
+  }
+
+  /**
+   * Online exchange (§4.13 b, §6.9): a replacement order with no payment, at the original price, held until RTN
+   * releases it. "On hold" = the lines stay unpaid and unreserved, so nothing can be fulfilled or shipped (AC-33).
+   * The new SKU must be of the original line's style colour and sell at the same price (§4.13 c).
+   */
+  async createExchangeOrder(v: {
+    originalOrderId: string;
+    lines: { originalLineId: string; skuId: string; qty: number }[];
+    reference: string;
+  }) {
+    return this.db.tx(async () => {
+      const src = (await this.core.lockOrder(v.originalOrderId)) as OrderRow & Record<string, unknown>;
+      const orig = (await this.core.lines(src.id)) as (LineRow & { mrp: string | null })[];
+      const priced: {
+        l: LineRow & { mrp: string | null };
+        skuId: string;
+        qty: number;
+        taxRatePct: string;
+      }[] = [];
+      for (const x of v.lines) {
+        const l = orig.find((o) => o.id === x.originalLineId);
+        if (!l) throw AppError.notFound('Order line', x.originalLineId);
+        const [sc] = await this.styles.styleColourInfo([l.style_colour_id]);
+        if (!sc?.skus.some((k) => k.id === x.skuId))
+          throw AppError.rule(
+            'OMS_EXCHANGE_NOT_IN_COLOUR',
+            'The replacement must be of the same style and colour',
+          );
+        const q = await this.sellability.assertSellable(x.skuId, new Date(), {
+          member: src.is_member_priced,
+        });
+        if (!Decimal.of(q.price).eq(l.unit_price))
+          throw AppError.rule('OMS_PRICE_DIFFERS', 'The replacement sells at a different price', {
+            original: Decimal.of(l.unit_price).toFixed(2),
+            replacement: q.price,
+          });
+        priced.push({ l, skuId: x.skuId, qty: x.qty, taxRatePct: q.taxRatePct });
+      }
+      const totals = priced.map((p) => Decimal.of(p.l.unit_price).mul(p.qty));
+      const items = Decimal.sum(totals);
+      const tax = Decimal.sum(priced.map((p, i) => includedTax(totals[i]!, p.taxRatePct)));
+      const seq = await this.db.one<{ n: string }>(`SELECT nextval('om.order_seq')::text AS n`);
+      const o = await insertRow<OrderRow>(this.db, 'om.online_order', {
+        orderNo: `ENZ-${seq!.n.padStart(8, '0')}`,
+        customerId: src.customer_id,
+        isGuestCheckout: false,
+        contactPhone: src.contact_phone,
+        contactEmail: src.contact_email,
+        shipToName: src.ship_to_name,
+        shipToLine1: src.ship_to_line1,
+        shipToLine2: src.ship_to_line2,
+        shipToCity: src.ship_to_city,
+        shipToStateCode: src.ship_to_state_code,
+        shipToPostalCode: src.ship_to_postal_code,
+        shipToCountryCode: src.ship_to_country_code,
+        placeOfSupplyState: src.place_of_supply_state,
+        isMemberPriced: src.is_member_priced,
+        itemsTotal: items.toFixed(4),
+        // [ASM] An exchange ships free.
+        shippingCharge: '0',
+        taxTotal: tax.toFixed(4),
+        orderTotal: items.toFixed(4),
+        // No payment intent exists, so the payment-timeout job never touches it; RTN releases or cancels it.
+        paymentDueAt: new Date(Date.now() + 365 * 86_400_000),
+      });
+      let n = 0;
+      for (const [i, p] of priced.entries())
+        await insertRow(this.db, 'om.order_line', {
+          orderId: o.id,
+          lineNo: ++n,
+          skuId: p.skuId,
+          styleColourId: p.l.style_colour_id,
+          qty: p.qty,
+          unitPrice: p.l.unit_price,
+          mrp: p.l.mrp,
+          taxRatePct: p.taxRatePct,
+          taxAmount: includedTax(totals[i]!, p.taxRatePct).toFixed(4),
+          lineTotal: totals[i]!.toFixed(4),
+        });
+      await this.audit.record({
+        action: 'create',
+        subjectType: ORDER_SUBJECT,
+        subjectId: o.id,
+        after: {
+          orderNo: o.order_no,
+          exchangeFor: src.order_no,
+          reference: v.reference,
+          total: items.toFixed(2),
+          onHold: true,
+        },
+      });
+      return { orderId: o.id, orderNo: o.order_no, total: items.toFixed(2) };
+    });
+  }
+
+  /**
+   * Release a held exchange order once RTN has received and inspected the return (AC-33): it counts as paid by the
+   * returned goods, stock is reserved like at capture (AC-35: a line that cannot be reserved is cancelled and
+   * refunded per policy), and the order goes to the warehouse.
+   */
+  async releaseExchangeOrder(orderId: string) {
+    return this.db.tx(async () => {
+      const o = await this.core.lockOrder(orderId);
+      if (o.payment_status !== 'pending' || o.status !== 'pending_payment')
+        return { orderId, duplicate: true, reserved: 0, cancelled: 0 };
+      if (await this.db.one(`SELECT 1 FROM om.payment_intent WHERE order_id = $1 LIMIT 1`, [o.id]))
+        throw AppError.rule('OMS_NOT_AN_EXCHANGE', 'Only a held exchange order can be released');
+      await updateRow(this.db, 'om.online_order', o.id, { paymentStatus: 'paid', paidAt: new Date() });
+      o.payment_status = 'paid';
+      const locs = (
+        (await this.org.listLocations({ type: 'warehouse' })) as unknown as LocationInfo[]
+      ).filter((l) => l.isOnlineFulfilment && l.status === 'active');
+      const reserved: LineRow[] = [];
+      const failed: LineRow[] = [];
+      for (const l of await this.core.lines(o.id, true)) {
+        if (l.status !== 'pending_payment') continue;
+        const r = await this.reserveLine(l.id, l.sku_id, l.qty, locs);
+        if (r) {
+          await this.core.moveLine(l, 'pay', {
+            reservationId: r.reservationId,
+            fulfilmentLocationId: r.locationId,
+          });
+          reserved.push(l);
+        } else {
+          await this.core.moveLine(l, 'cancel');
+          failed.push(l);
+        }
+      }
+      await this.core.syncOrderStatus(o.id);
+      await this.audit.record({
+        action: 'state_change',
+        subjectType: ORDER_SUBJECT,
+        subjectId: o.id,
+        after: { exchangeReleased: true, reserved: reserved.length, unavailable: failed.length },
+      });
+      if (reserved.length)
+        await this.core.notify(o, TEMPLATES.confirmed, {
+          total: Decimal.of(o.order_total).toFixed(2),
+          note: 'Your exchange is on its way to the warehouse.',
+        });
+      if (failed.length)
+        await this.core.cancelAndRefund({
+          order: o,
+          lines: failed,
+          reasonCode: 'STOCK_UNAVAIL',
+          initiatedBy: 'system_stock_unavailable',
+        });
+      await this.core.syncOrderStatus(o.id);
+      if (reserved.length) await this.fulfilments.fulfil(o.id);
+      return { orderId: o.id, duplicate: false, reserved: reserved.length, cancelled: failed.length };
+    });
+  }
+
+  /** Cancel a held exchange order (the return was rejected or cancelled): nothing was paid, nothing is refunded. */
+  async cancelExchangeOrder(orderId: string, note: string) {
+    return this.db.tx(async () => {
+      const o = await this.core.lockOrder(orderId);
+      if (o.status !== 'pending_payment' || o.payment_status !== 'pending')
+        return { orderId, duplicate: true };
+      const lines = (await this.core.lines(o.id, true)).filter((l) => l.status === 'pending_payment');
+      for (const l of lines) await this.core.moveLine(l, 'cancel');
+      await this.core.syncOrderStatus(o.id);
+      await this.core.cancelAndRefund({ order: o, lines, reasonCode: 'OPS', note, initiatedBy: 'ops' });
+      return { orderId, duplicate: false };
+    });
+  }
+
+  /** The return messages of AC-38 ("return received", "refund issued") on the customer's channel. */
+  async notifyReturn(
+    orderId: string,
+    kind: 'returnReceived' | 'refundIssued',
+    vars: Record<string, string | number> = {},
+  ) {
+    const o = await this.db.one<OrderRow>(`SELECT * FROM om.online_order WHERE id = $1`, [orderId]);
+    if (!o) throw AppError.notFound('Order', orderId);
+    await this.core.notify(o, TEMPLATES[kind], vars);
+  }
 }
