@@ -6,6 +6,12 @@
       "runtimeExecutable": "pnpm",
       "runtimeArgs": ["--filter", "@enzi/backoffice", "dev"],
       "port": 5173
+    },
+    {
+      "name": "field",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@enzi/field", "dev"],
+      "port": 5174
     }
   ]
 }

@@ -1,0 +1,16 @@
+{
+  "name": "ENZI Field",
+  "short_name": "ENZI Field",
+  "description": "Inspections, production updates, trips, claims and attendance for ENZI staff in the field.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#4c6ef5",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

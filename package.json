@@ -19,6 +19,8 @@
     "db:status": "node tools/migrate.mjs status",
     "dev:api": "pnpm --filter @enzi/api dev",
     "dev:backoffice": "pnpm --filter @enzi/backoffice dev",
+    "dev:field": "pnpm --filter @enzi/field dev",
+    "build:field": "pnpm --filter @enzi/field build",
     "build:packages": "pnpm -r --filter \"./packages/*\" run build"
   },
   "devDependencies": {
