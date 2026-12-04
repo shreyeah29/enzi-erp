@@ -4,6 +4,7 @@ import { DevModule } from './dev/index.js';
 import { FinModule } from './fin/index.js';
 import { HrModule } from './hr/index.js';
 import { InvModule } from './inv/index.js';
+import { LgxModule } from './lgx/index.js';
 import { PimModule } from './pim/index.js';
 import { PrdModule } from './prd/index.js';
 import { QaModule } from './qa/index.js';
@@ -17,6 +18,7 @@ export const BUSINESS_MODULES = [
   FinModule,
   HrModule,
   InvModule,
+  LgxModule,
   PimModule,
   PrdModule,
   QaModule,
