@@ -431,7 +431,7 @@ const fixture = {
   /** Deep warehouse stock (online fulfilment). */
   onlineSkus: skus.slice(POS_HOT, POS_HOT + ONLINE_HOT).map((k) => k.id),
   customers,
-  tokens: { merchandiser: merch.token, founder: founder.token },
+  tokens: { merchandiser: merch.token, founder: founder.token, itAdmin: it.token },
 };
 const out = resolve(here, '.data/fixture.json');
 mkdirSync(dirname(out), { recursive: true });

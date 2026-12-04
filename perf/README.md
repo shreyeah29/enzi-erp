@@ -3,12 +3,12 @@
 k6 scripts for the four §15 performance targets. Results and the test plan are in
 [`docs/operations/PERFORMANCE_TEST_PLAN.md`](../docs/operations/PERFORMANCE_TEST_PLAN.md).
 
-| Script                 | Target (§15)                                         | Threshold encoded                                                                                              |
-| ---------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `pos-complete-sale.js` | POS complete-sale p95 ≤ 1.5 s at 12 concurrent tills | `pos_complete_ms p(95)<=1500`, every completion succeeds                                                       |
-| `checkout.js`          | Checkout 50 req/s                                    | 50 checkouts/s offered (open model); ≥ 95 % succeed per second, ≤ 1 % dropped, `checkout_ms p(95)<=2000` [ASM] |
-| `rpl-run.js`           | Replenishment run, 4 stores × 5k SKUs < 2 min        | `rpl_run_ms max<120000`                                                                                        |
-| `dashboard.js`         | Morning dashboard < 3 s                              | `dashboard_ms p(95)<3000` and `max<3000`; skipped (passes, with a warning) while the endpoint returns 404      |
+| Script                 | Target (§15)                                         | Threshold encoded                                                                                                                                               |
+| ---------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pos-complete-sale.js` | POS complete-sale p95 ≤ 1.5 s at 12 concurrent tills | `pos_complete_ms p(95)<=1500`, every completion succeeds                                                                                                        |
+| `checkout.js`          | Checkout 50 req/s                                    | 50 checkouts/s offered (open model); ≥ 95 % succeed per second, ≤ 1 % dropped, `checkout_ms p(95)<=2000` [ASM]                                                  |
+| `rpl-run.js`           | Replenishment run, 4 stores × 5k SKUs < 2 min        | `rpl_run_ms max<120000`                                                                                                                                         |
+| `dashboard.js`         | Morning dashboard < 3 s                              | `dashboard_live_ms` and `dashboard_snapshot_ms`: `p(95)<3000` and `max<3000`, `source` checked; skipped (passes, with a warning) while the endpoint returns 404 |
 
 ## Prerequisites
 
@@ -57,7 +57,7 @@ cd perf
 k6 run pos-complete-sale.js        # DURATION=3m  THINK=0 (seconds between sales per till)
 k6 run checkout.js                 # RATE=50 DURATION=1m
 k6 run rpl-run.js                  # RUNS=3
-k6 run dashboard.js                # DURATION=1m DASHBOARD_PATH=/admin/ctl/dashboard/morning
+k6 run dashboard.js                # DURATION=1m per mode (live, then snapshot); DATE=YYYY-MM-DD (default yesterday IST)
 ```
 
 Common: `-e BASE_URL=https://staging.example` (without `/api/v1`), `-e FIXTURE=path/to/fixture.json`.

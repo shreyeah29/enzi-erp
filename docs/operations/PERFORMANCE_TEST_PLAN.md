@@ -2,12 +2,12 @@
 
 ## Scope and targets
 
-| #   | Target (spec §15)                                    | Script                      | Pass rule                                                                                                  |
-| --- | ---------------------------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| P1  | POS complete-sale p95 ≤ 1.5 s at 12 concurrent tills | `perf/pos-complete-sale.js` | p95 of `POST /store/pos/sales/{id}/complete` ≤ 1,500 ms; 100 % of completions succeed                      |
-| P2  | Checkout 50 req/s                                    | `perf/checkout.js`          | 50 checkouts/s offered for 1 min (constant arrival rate); ≥ 47.5/s succeed; ≤ 1 % dropped; p95 ≤ 2 s [ASM] |
-| P3  | Replenishment run, 4 stores × 5k SKUs < 2 min        | `perf/rpl-run.js`           | every `POST /admin/rpl/replenishment-runs` < 120 s                                                         |
-| P4  | Morning dashboard < 3 s                              | `perf/dashboard.js`         | p95 and max of `GET /admin/ctl/dashboard/morning` < 3 s at 5 concurrent leadership users                   |
+| #   | Target (spec §15)                                    | Script                      | Pass rule                                                                                                                                |
+| --- | ---------------------------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| P1  | POS complete-sale p95 ≤ 1.5 s at 12 concurrent tills | `perf/pos-complete-sale.js` | p95 of `POST /store/pos/sales/{id}/complete` ≤ 1,500 ms; 100 % of completions succeed                                                    |
+| P2  | Checkout 50 req/s                                    | `perf/checkout.js`          | 50 checkouts/s offered for 1 min (constant arrival rate); ≥ 47.5/s succeed; ≤ 1 % dropped; p95 ≤ 2 s [ASM]                               |
+| P3  | Replenishment run, 4 stores × 5k SKUs < 2 min        | `perf/rpl-run.js`           | every `POST /admin/rpl/replenishment-runs` < 120 s                                                                                       |
+| P4  | Morning dashboard < 3 s                              | `perf/dashboard.js`         | p95 and max of `GET /admin/ctl/dashboard/morning?date&legalEntityId&live` < 3 s at 5 concurrent leadership users, live and snapshot each |
 
 [ASM] §15 gives only the rate for checkout. The latency bound and the error budget are our assumption, so that a
 backlog or failures cannot count as "sustaining" 50/s.
@@ -27,7 +27,11 @@ How to run: [`perf/README.md`](../../perf/README.md).
 - **P3:** 1 merchandiser, 3 sequential runs (each supersedes the last). The data is 4 stores × 5,000 SKUs = 20,000
   norm positions. Stock is spread so that about 3 in 7 positions are at or below min, which gives 9,500 proposal
   lines with reason traces.
-- **P4:** 5 users with the Founder role, each loading the dashboard every 1–2 s.
+- **P4:** 5 users with the Founder role, each loading the dashboard every 1–2 s for the seeded legal entity, in two
+  1-minute scenarios. **Live** uses `?date=<yesterday IST>&legalEntityId=…&live=true`, computed on request.
+  **Snapshot** uses `?legalEntityId=…`, which reads the 06:30 snapshot. Before the snapshot scenario, `setup()` runs
+  the `ctl.morning_snapshot` job through `POST /admin/integration/jobs/ctl.morning_snapshot/run` as IT Admin. Every
+  response's `source` field is checked, so a silent fall-back from snapshot to live fails the run.
 
 Dataset (`perf/seed.ts`): 1 IN entity, 1 warehouse, 4 stores, 12 tills, 100 styles × 10 colours × 5 sizes = 5,000
 SKUs with approved prices and tax, about 20,000 stock receipts, 20,000 norms, and 60 storefront customers. This is
@@ -74,15 +78,41 @@ Both are in `db/migrations/0026_perf_indexes.sql`. They are idempotent and index
 
 ### After the fix (migrations 0001–0026)
 
-| #                                 | Result                                                                                                                                                       | Target     | Verdict       |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- | ------------- |
-| P1 (3 min, 12 tills)              | complete p95 **120 ms** (median 44 ms, p90 77 ms, max 469 ms). Whole sale p95 305 ms. **15,419 sales, 100 % ok**, 86 sales/s sustained                       | ≤ 1,500 ms | **pass**      |
-| P2 (1 min, 50/s)                  | **50.0 checkouts/s** (3,000 of 3,000 ok, 0 dropped). checkout p95 **14 ms** (median 9 ms, max 199 ms)                                                        | 50/s       | **pass**      |
-| P2 headroom (30 s, 150/s offered) | about 84 checkouts/s ok with 0 errors. The rest were dropped because the single API process (pool of 10) saturated, and p95 rose to 2.85 s                   | —          | informational |
-| P3 (3 runs)                       | **1.24–2.10 s** per run (median 1.6 s). Each run evaluated 20,000 positions and stored 9,500 lines                                                           | < 120 s    | **pass**      |
-| P4                                | **not measured.** `GET /api/v1/admin/ctl/dashboard/morning` returned 404: the CTL dashboard is being built in parallel. The script logs `SKIPPED` and passes | < 3 s      | open          |
+| #                                 | Result                                                                                                                                     | Target     | Verdict       |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------- | ------------- |
+| P1 (3 min, 12 tills)              | complete p95 **120 ms** (median 44 ms, p90 77 ms, max 469 ms). Whole sale p95 305 ms. **15,419 sales, 100 % ok**, 86 sales/s sustained     | ≤ 1,500 ms | **pass**      |
+| P2 (1 min, 50/s)                  | **50.0 checkouts/s** (3,000 of 3,000 ok, 0 dropped). checkout p95 **14 ms** (median 9 ms, max 199 ms)                                      | 50/s       | **pass**      |
+| P2 headroom (30 s, 150/s offered) | about 84 checkouts/s ok with 0 errors. The rest were dropped because the single API process (pool of 10) saturated, and p95 rose to 2.85 s | —          | informational |
+| P3 (3 runs)                       | **1.24–2.10 s** per run (median 1.6 s). Each run evaluated 20,000 positions and stored 9,500 lines                                         | < 120 s    | **pass**      |
+| P4 (see below)                    | live p95 **403 ms**, snapshot p95 **16 ms**. Details in the next section                                                                   | < 3 s      | **pass**      |
 
 The sequential-scan counters on both tables stayed flat during the post-fix runs.
+
+### Morning dashboard (P4), local run, 2026-12-05 00:04 IST
+
+These runs were on the branch rebased onto CTL (migrations 0001–0026), with a fresh seed. Before the dashboard ran,
+1 minute of POS (7,045 sales) and 2 minutes of checkout were run, so the business date 2026-12-04 has store and
+online sales for the seeded entity.
+
+| Mode (5 VUs, 1 min each)                                        | p95        | median | max    | Requests ok | Verdict  |
+| --------------------------------------------------------------- | ---------- | ------ | ------ | ----------- | -------- |
+| Live (`date=2026-12-04&legalEntityId=…&live=true`)              | **403 ms** | 190 ms | 523 ms | 100 %       | **pass** |
+| Snapshot (`legalEntityId=…`; every response `source: snapshot`) | **16 ms**  | 4 ms   | 48 ms  | 100 %       | **pass** |
+
+Also measured (informational):
+
+- **Group-wide live**, with no `legalEntityId` (the Founder's default view): 1.10 s cold, then about 0.21 s,
+  measured with single curl requests.
+- **The `ctl.morning_snapshot` job:** 13–15 s. The job snapshots the group and every legal entity with an active
+  location, and the perf database holds 92 of them, left over from earlier e2e and seed runs. Production has 3
+  entities, so this is pessimistic. It is a 06:30 batch job and is not user-facing.
+
+### Checkout while the worker drains a POS backlog (informational)
+
+Running checkout straight after the 1-minute POS run, while the worker delivered about 27,000 pending event
+deliveries (FIN postings, CRM points and so on), gave 47.6 checkouts/s and a checkout p95 of 2.5 s, which fails the
+[ASM] latency bound. A second run a minute later passed: 50.0/s, 0 dropped, p95 285 ms. Both processes share one
+PostgreSQL. See F6.
 
 ## Findings and follow-ups
 
@@ -99,5 +129,7 @@ The sequential-scan counters on both tables stayed flat during the post-fix runs
 - **F5:** the replenishment run returns every proposal line with its reason trace in the response, about 10 MB for
   9,500 lines. It is fast, but the Back Office should page lines (`GET …/replenishment-runs/{id}` with a query)
   instead of relying on the POST response.
-- **P4 open:** rerun `perf/dashboard.js` once the CTL morning dashboard (migration 0024 track) has landed, then on
-  staging.
+- **F6:** a burst of POS sales leaves a large outbox backlog. While the worker drains it, storefront checkout latency
+  rises about 20× (p95 14 ms to 285 ms–2.5 s on this laptop). On staging, run P1 and P2 at the same time, as a
+  store-opening plus online-peak mix, and size the worker's concurrency and the DB for that mix.
+- **P4:** passes locally. Rerun on staging with production-like data volumes and the 3 real legal entities.
