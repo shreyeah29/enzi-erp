@@ -316,7 +316,18 @@ export class CloseService {
     await this.access.assert('fin.period.close', { legalEntityId: v.legalEntityId });
     const p = await this.period(v.legalEntityId, periodId);
     if (p.status !== 'open') throw AppError.rule('FIN_PERIOD_NOT_OPEN', `Period is ${p.status}`);
-    return this.numbering.setPeriodStatus(periodId, 'soft_closed');
+    return this.db.tx(async () => {
+      const row = await this.numbering.setPeriodStatus(periodId, 'soft_closed');
+      // CTL produces the monthly P&L pack on soft-close (spec §7.9).
+      await this.outbox.publish('fin.period.soft_closed', 'org.fiscal_period', periodId, {
+        legalEntityId: v.legalEntityId,
+        fiscalYear: p.fiscalYear,
+        periodNo: p.periodNo,
+        startDate: p.startDate,
+        endDate: p.endDate,
+      });
+      return row;
+    });
   }
 
   /** Close: only from soft_closed and only when every blocking checklist item passes (§6.16 step 3). */
