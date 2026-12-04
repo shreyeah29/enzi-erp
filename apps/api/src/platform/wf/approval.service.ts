@@ -32,6 +32,13 @@ export interface RequestApproval {
   locationId?: string | null;
   /** Optional extra rule: users who may never decide this request (e.g. the counter of a count line). */
   excludedDeciders?: string[];
+  /**
+   * Optional: the concrete holders of a relationship-derived ("self"-scoped) role for this document, e.g. the
+   * claimant's line manager for a LINE_MANAGER step (spec §11.2 "derived from hr.employee.manager_employee_id").
+   * Applies only to steps whose role has default_scope 'self', where it replaces the role check; other steps of the
+   * same policy keep their normal role check. The decider still needs wf.approval.decide and maker-checker applies.
+   */
+  assignedDeciders?: string[];
 }
 
 interface RequestRow {
@@ -96,7 +103,11 @@ export class ApprovalService {
           policy.id,
           r.subjectType,
           r.subjectId,
-          JSON.stringify({ ...r.snapshot, _excluded: r.excludedDeciders ?? [] }),
+          JSON.stringify({
+            ...r.snapshot,
+            _excluded: r.excludedDeciders ?? [],
+            ...(r.assignedDeciders?.length ? { _assigned: r.assignedDeciders } : {}),
+          }),
           r.legalEntityId ?? null,
           r.locationId ?? null,
           requester,
@@ -153,17 +164,22 @@ export class ApprovalService {
         approver_user_id: string | null;
         min_approvals: number;
         role_code: string | null;
+        role_scope: string | null;
       }>(
-        `SELECT s.approver_role_id, s.approver_user_id, s.min_approvals, r.code AS role_code
+        `SELECT s.approver_role_id, s.approver_user_id, s.min_approvals, r.code AS role_code, r.default_scope AS role_scope
          FROM wf.approval_policy_step s LEFT JOIN iam.role r ON r.id = s.approver_role_id
          WHERE s.policy_id = $1 AND s.step_no = $2`,
         [req.policy_id, req.current_step],
       );
       if (!step) throw AppError.rule('APPROVAL_POLICY_EMPTY', 'Approval step is not configured');
       const target = { legalEntityId: req.legal_entity_id, locationId: req.location_id };
-      const eligible = step.approver_user_id
-        ? step.approver_user_id === userId
-        : await this.access.hasRole(userId, step.role_code!, target);
+      const assigned =
+        step.role_scope === 'self' ? (req.subject_snapshot._assigned as string[] | undefined) : undefined;
+      const eligible = assigned
+        ? assigned.includes(userId)
+        : step.approver_user_id
+          ? step.approver_user_id === userId
+          : await this.access.hasRole(userId, step.role_code!, target);
       if (!eligible || !(await this.access.can('wf.approval.decide', target))) {
         await this.audit.recordDetached({
           action: 'denied',
@@ -179,6 +195,7 @@ export class ApprovalService {
       );
       const snapshot = { ...req.subject_snapshot };
       delete snapshot._excluded;
+      delete snapshot._assigned;
       const outcome: ApprovalOutcome = {
         requestId,
         subjectType: req.subject_type,
@@ -292,13 +309,14 @@ export class ApprovalService {
     const rows = await this.db.query<
       Record<string, unknown> & {
         role_code: string | null;
+        role_scope: string | null;
         approver_user_id: string | null;
         legal_entity_id: string | null;
         location_id: string | null;
         requested_by: string;
       }
     >(
-      `SELECT ar.*, p.code AS policy_code, r.code AS role_code, s.approver_user_id
+      `SELECT ar.*, p.code AS policy_code, r.code AS role_code, r.default_scope AS role_scope, s.approver_user_id
        FROM wf.approval_request ar
        JOIN wf.approval_policy p ON p.id = ar.policy_id
        JOIN wf.approval_policy_step s ON s.policy_id = ar.policy_id AND s.step_no = ar.current_step
@@ -311,9 +329,15 @@ export class ApprovalService {
     const out = [];
     for (const r of rows) {
       const target = { legalEntityId: r.legal_entity_id, locationId: r.location_id };
-      const ok = r.approver_user_id
-        ? r.approver_user_id === userId
-        : await this.access.hasRole(userId, r.role_code!, target);
+      const assigned =
+        r.role_scope === 'self'
+          ? ((r.subject_snapshot as Record<string, unknown> | null)?._assigned as string[] | undefined)
+          : undefined;
+      const ok = assigned
+        ? assigned.includes(userId)
+        : r.approver_user_id
+          ? r.approver_user_id === userId
+          : await this.access.hasRole(userId, r.role_code!, target);
       if (ok) out.push(toApi(r));
     }
     return out;
