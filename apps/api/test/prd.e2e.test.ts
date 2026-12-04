@@ -80,7 +80,11 @@ describe('milestones from src.po.approved', () => {
     ).toBe(1);
 
     // Board view lists it with milestones.
-    const board = await h.http().get(`${API}/orders`).set(w.lead.auth).expect(200);
+    const board = await h
+      .http()
+      .get(`${API}/orders?supplierId=${w.supplierId}&limit=500`)
+      .set(w.lead.auth)
+      .expect(200);
     const row = board.body.find((o: { poId: string }) => o.poId === po.id);
     expect(row.milestones).toHaveLength(7);
   });
