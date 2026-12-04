@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Harness, uniq, type Fixture } from './support/harness.js';
 import { employee, fxRate, storedFile } from './support/hr.js';
@@ -37,6 +38,7 @@ async function approvedTrip(u: U, allowance: string) {
   const t = await h
     .http()
     .post('/api/v1/field/me/trips')
+    .set('Idempotency-Key', randomUUID())
     .set(u.auth)
     .send({
       purpose: 'Factory visit',
@@ -48,7 +50,12 @@ async function approvedTrip(u: U, allowance: string) {
     })
     .expect(201);
   expect(t.body.currency).toBe('INR');
-  const s = await h.http().post(`/api/v1/field/me/trips/${t.body.id}/submit`).set(u.auth).expect(200);
+  const s = await h
+    .http()
+    .post(`/api/v1/field/me/trips/${t.body.id}/submit`)
+    .set('Idempotency-Key', randomUUID())
+    .set(u.auth)
+    .expect(200);
   return { id: t.body.id as string, requestId: s.body.approvalRequestId as string };
 }
 
@@ -56,6 +63,7 @@ async function claimWith(u: U, tripId: string | null, lines: { amount: string; c
   const c = await h
     .http()
     .post('/api/v1/field/me/claims')
+    .set('Idempotency-Key', randomUUID())
     .set(u.auth)
     .send({ tripId, claimDate: '2026-06-06' })
     .expect(201);
@@ -63,6 +71,7 @@ async function claimWith(u: U, tripId: string | null, lines: { amount: string; c
     await h
       .http()
       .post(`/api/v1/field/me/claims/${c.body.id}/lines`)
+      .set('Idempotency-Key', randomUUID())
       .set(u.auth)
       .send({ category: 'hotel', spendDate: '2026-06-02', ...l, receiptFileId: await storedFile(h) })
       .expect(200);
@@ -193,6 +202,7 @@ describe('W11 trips, top-ups and expense claims', () => {
     const top = await h
       .http()
       .post(`/api/v1/field/me/trips/${t.id}/topups`)
+      .set('Idempotency-Key', randomUUID())
       .set(staff.auth)
       .send({ amount: '2000', reason: 'Extended stay' })
       .expect(201);
@@ -209,7 +219,12 @@ describe('W11 trips, top-ups and expense claims', () => {
 
     // within the allowance: manager only
     const within = await claimWith(staff, t.id, [{ amount: '6000', currency: 'INR' }]);
-    const s1 = await h.http().post(`/api/v1/field/me/claims/${within}/submit`).set(staff.auth).expect(200);
+    const s1 = await h
+      .http()
+      .post(`/api/v1/field/me/claims/${within}/submit`)
+      .set('Idempotency-Key', randomUUID())
+      .set(staff.auth)
+      .expect(200);
     expect(s1.body.policyCode).toBe('EXPENSE_CLAIM');
     await decide(mgr, s1.body.approvalRequestId, 'approve').expect(200);
     const c1 = await h.http().get(`/api/v1/field/me/claims/${within}`).set(staff.auth).expect(200);
@@ -225,7 +240,12 @@ describe('W11 trips, top-ups and expense claims', () => {
     const c2 = await h.http().get(`/api/v1/field/me/claims/${over}`).set(staff.auth).expect(200);
     expect(c2.body.totalBase).toBe('4800.0000');
     expect(c2.body.lines[0].fxRateClaimDate).toBe('80.00000000');
-    const s2 = await h.http().post(`/api/v1/field/me/claims/${over}/submit`).set(staff.auth).expect(200);
+    const s2 = await h
+      .http()
+      .post(`/api/v1/field/me/claims/${over}/submit`)
+      .set('Idempotency-Key', randomUUID())
+      .set(staff.auth)
+      .expect(200);
     expect(s2.body.policyCode).toBe('EXPENSE_CLAIM_OVER_ALLOWANCE');
     expect(s2.body.overAllowanceBase).toBe('800.0000');
     await decide(mgr, s2.body.approvalRequestId, 'approve').expect(200);
@@ -240,11 +260,20 @@ describe('W11 trips, top-ups and expense claims', () => {
 
   it('a manager cannot approve their own claim; the Founder claim goes to the Finance Controller', async () => {
     const own = await claimWith(mgr, null, [{ amount: '500', currency: 'INR' }]);
-    const res = await h.http().post(`/api/v1/field/me/claims/${own}/submit`).set(mgr.auth);
+    const res = await h
+      .http()
+      .post(`/api/v1/field/me/claims/${own}/submit`)
+      .set('Idempotency-Key', randomUUID())
+      .set(mgr.auth);
     expect(res.body.code).toBe('HR_NO_LINE_MANAGER'); // the manager has no manager of their own
 
     const fClaim = await claimWith(founder, null, [{ amount: '900', currency: 'INR' }]);
-    const s = await h.http().post(`/api/v1/field/me/claims/${fClaim}/submit`).set(founder.auth).expect(200);
+    const s = await h
+      .http()
+      .post(`/api/v1/field/me/claims/${fClaim}/submit`)
+      .set('Idempotency-Key', randomUUID())
+      .set(founder.auth)
+      .expect(200);
     expect(s.body.policyCode).toBe('EXPENSE_CLAIM_FOUNDER');
     expect((await decide(founder, s.body.approvalRequestId, 'approve')).body.code).toBe('WF_MAKER_CHECKER');
     expect((await decide(mgr, s.body.approvalRequestId, 'approve')).body.code).toBe('WF_NOT_APPROVER');
@@ -252,11 +281,18 @@ describe('W11 trips, top-ups and expense claims', () => {
   });
 
   it('OD-13 receipts are required above the configurable threshold', async () => {
-    const c = await h.http().post('/api/v1/field/me/claims').set(staff.auth).send({}).expect(201);
+    const c = await h
+      .http()
+      .post('/api/v1/field/me/claims')
+      .set('Idempotency-Key', randomUUID())
+      .set(staff.auth)
+      .send({})
+      .expect(201);
     const line = { category: 'meals', spendDate: '2026-06-02', amount: '250', currency: 'INR' };
     const noReceipt = await h
       .http()
       .post(`/api/v1/field/me/claims/${c.body.id}/lines`)
+      .set('Idempotency-Key', randomUUID())
       .set(staff.auth)
       .send(line);
     expect(noReceipt.body.code).toBe('HR_RECEIPT_REQUIRED');
@@ -276,6 +312,7 @@ describe('W11 trips, top-ups and expense claims', () => {
       await h
         .http()
         .post(`/api/v1/field/me/claims/${c.body.id}/lines`)
+        .set('Idempotency-Key', randomUUID())
         .set(staff.auth)
         .send(line)
         .expect(200);
