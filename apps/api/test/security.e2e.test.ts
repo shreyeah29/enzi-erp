@@ -278,7 +278,11 @@ describe('M4 posted documents are immutable', () => {
     ).toMatch(/immutable/);
     expect(await attempt(`DELETE FROM fin.intercompany_invoice WHERE id = $1`, [ic])).toMatch(/immutable/);
 
-    const sale = await one(`SELECT id FROM pos.sale WHERE status = 'completed' LIMIT 1`);
+    const sale = await one(
+      `SELECT s.id FROM pos.sale s WHERE s.status = 'completed'
+          AND EXISTS (SELECT 1 FROM pos.sale_payment p WHERE p.sale_id = s.id)
+          AND EXISTS (SELECT 1 FROM pos.sale_line l WHERE l.sale_id = s.id) LIMIT 1`,
+    );
     expect(await attempt(`UPDATE pos.sale SET invoice_no = 'FORGED' WHERE id = $1`, [sale])).toMatch(
       /immutable/,
     );
