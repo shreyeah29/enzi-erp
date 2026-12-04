@@ -172,7 +172,7 @@ describe('stock ledger', () => {
 });
 
 describe('W6 transfers', () => {
-  it('request → approve → pick → dispatch (in transit) → scan receipt with a difference → exception → resolve', async () => {
+  it('AC-31 request → approve → pick → dispatch (in transit) → scan receipt with a difference → exception → resolve', async () => {
     const { skus } = await newSkus(h, w);
     const [a, b] = [skus[0]!, skus[1]!];
     const { wh, mum } = w.org.locations;

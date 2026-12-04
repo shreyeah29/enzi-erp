@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RequestContext } from '../src/platform/context/request-context.js';
+import { FilesService } from '../src/platform/doc/files.service.js';
 import { AccessService } from '../src/platform/iam/access.service.js';
 import { totp } from '../src/platform/iam/crypto.js';
 import { NumberingService } from '../src/platform/numbering/numbering.service.js';
@@ -444,6 +445,54 @@ describe('files', () => {
       .expect(200);
     expect((blob.body as Buffer).toString()).toBe('hello');
     expect(intent.body.file.deleteAfter).toBeTruthy();
+  });
+
+  it('AC-47 photos past their 2-year retention are purged unless on legal hold', async () => {
+    const u = await h.user([{ role: 'QC_INSPECTOR' }]);
+    const upload = async (): Promise<{ id: string; deleteAfter: string }> => {
+      const intent = await h
+        .http()
+        .post('/api/v1/admin/files')
+        .set(u.auth)
+        .send({ originalName: 'p.jpg', mimeType: 'image/jpeg', sizeBytes: 3, retentionClass: 'photo_2y' })
+        .expect(201);
+      const url = new URL(intent.body.uploadUrl);
+      await h
+        .http()
+        .put(url.pathname + url.search)
+        .set('content-type', 'application/octet-stream')
+        .send(Buffer.from('img'))
+        .expect(204);
+      await h.http().post(`/api/v1/admin/files/${intent.body.file.id}/confirm`).set(u.auth).expect(200);
+      return intent.body.file;
+    };
+    const fresh = await upload();
+    const old = await upload();
+    const held = await upload();
+    // Retention is two years from upload.
+    const years = (new Date(fresh.deleteAfter).getTime() - Date.now()) / (365.25 * 86_400_000);
+    expect(years).toBeGreaterThan(1.9);
+    expect(years).toBeLessThan(2.1);
+    // Simulate two years passing for `old` and `held`; put `held` on legal hold.
+    await h.db.query(
+      `UPDATE doc.file_object SET delete_after = (now() - interval '1 day')::date WHERE id = ANY($1)`,
+      [[old.id, held.id]],
+    );
+    await h.db.query(`UPDATE doc.file_object SET legal_hold = true WHERE id = $1`, [held.id]);
+    await h.app.get(FilesService).purgeExpired();
+    const rows = await h.db.query<{ id: string; status: string }>(
+      `SELECT id, status FROM doc.file_object WHERE id = ANY($1)`,
+      [[fresh.id, old.id, held.id]],
+    );
+    const status = Object.fromEntries(rows.map((r) => [r.id, r.status]));
+    expect(status[old.id]).toBe('purged');
+    expect(status[held.id]).toBe('stored');
+    expect(status[fresh.id]).toBe('stored');
+    const audit = await h.db.query(
+      `SELECT 1 FROM audit.audit_log WHERE subject_type = 'doc.file_object' AND subject_id = $1 AND action = 'delete'`,
+      [old.id],
+    );
+    expect(audit.length).toBe(1);
   });
 });
 

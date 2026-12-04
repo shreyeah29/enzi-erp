@@ -2,7 +2,7 @@ import swc from 'unplugin-swc';
 import { defineConfig } from 'vitest/config';
 
 /** Test files that change global settings (for example the loyalty programme rule) run alone, after the rest. */
-const SERIAL = ['test/crm.e2e.test.ts'];
+const SERIAL = ['test/crm.e2e.test.ts', 'test/data-integrity.e2e.test.ts'];
 
 // SWC keeps decorator metadata, which NestJS dependency injection needs (esbuild drops it).
 export default defineConfig({
