@@ -37,3 +37,8 @@ export async function fxRate(h: Harness, from: string, to: string, date: string,
     [uuidv7(), from, to, date, rate],
   );
 }
+
+/** Place an employee at a location (attendance tests). */
+export async function placeAt(h: Harness, employeeId: string, locationId: string) {
+  await h.db.query(`UPDATE hr.employee SET location_id = $2 WHERE id = $1`, [employeeId, locationId]);
+}

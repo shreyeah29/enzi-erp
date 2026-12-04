@@ -17,9 +17,12 @@ import { z } from 'zod';
 import { ifMatch } from '../../platform/db/sql.js';
 import { parse } from '../../platform/http/validation.js';
 import { RequirePermission } from '../../platform/iam/permissions.decorator.js';
+import { AttendanceService } from './attendance.service.js';
 import { EmployeeService } from './employee.service.js';
 import { ExpenseService } from './expense.service.js';
 import * as S from './hr.schemas.js';
+import { PayrollService } from './payroll.service.js';
+import { RosterService } from './roster.service.js';
 import { TripService } from './trip.service.js';
 
 const TopupListQuery = z.object({
@@ -118,6 +121,7 @@ export class HrFieldController {
     @Inject(EmployeeService) private readonly employees: EmployeeService,
     @Inject(TripService) private readonly trips: TripService,
     @Inject(ExpenseService) private readonly expenses: ExpenseService,
+    @Inject(AttendanceService) private readonly attendance: AttendanceService,
   ) {}
 
   @Get() @RequirePermission('hr.self.use') profile() {
@@ -125,6 +129,17 @@ export class HrFieldController {
   }
   @Get('team') @RequirePermission('hr.self.use') team() {
     return this.employees.myTeam();
+  }
+
+  // attendance (spec §8.2 Field "me/punch")
+  @Post('punch') @RequirePermission('hr.self.use') punch(@Body() b: unknown) {
+    return this.attendance.selfPunch(parse(S.SelfPunchIn, b), 'field');
+  }
+  @Get('attendance') @RequirePermission('hr.self.use') myAttendance(@Query() q: unknown) {
+    return this.attendance.mine(parse(S.SelfAttendanceQuery, q));
+  }
+  @Get('team/attendance') @RequirePermission('hr.self.use') teamAttendance(@Query() q: unknown) {
+    return this.attendance.team(parse(S.SelfAttendanceQuery, q));
   }
 
   // trips
@@ -205,5 +220,149 @@ export class HrFieldController {
   @RequirePermission('hr.self.use')
   withdrawClaim(@Param('id', ParseUUIDPipe) id: string) {
     return this.expenses.withdraw(id);
+  }
+}
+
+/**
+ * Back Office attendance (spec §8.2 HR "/attendance", "/punch-corrections"; OD-43): shifts, rosters, holidays, manual
+ * punches, biometric import, corrections (both times kept, AC-46), the attendance register and monthly summary.
+ */
+@Controller('admin')
+export class HrAttendanceController {
+  constructor(
+    @Inject(AttendanceService) private readonly attendance: AttendanceService,
+    @Inject(RosterService) private readonly roster: RosterService,
+  ) {}
+
+  // policy tables
+  @Get('hr/shifts') @RequirePermission('hr.attendance.view', 'hr.attendance.manage') shifts() {
+    return this.roster.shifts();
+  }
+  @Post('hr/shifts') @RequirePermission('hr.attendance.manage') createShift(@Body() b: unknown) {
+    return this.roster.createShift(parse(S.ShiftIn, b));
+  }
+  @Patch('hr/shifts/:id')
+  @RequirePermission('hr.attendance.manage')
+  updateShift(@Param('id', ParseUUIDPipe) id: string, @Body() b: unknown, @Headers('if-match') v?: string) {
+    return this.roster.updateShift(id, parse(S.ShiftIn.partial(), b), ifMatch(v));
+  }
+  @Get('employees/:id/shift-assignments')
+  @RequirePermission('hr.attendance.view')
+  assignments(@Param('id', ParseUUIDPipe) id: string) {
+    return this.roster.assignments(id);
+  }
+  @Post('employees/:id/shift-assignments')
+  @RequirePermission('hr.attendance.manage')
+  assign(@Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) {
+    return this.roster.assign(id, parse(S.ShiftAssignmentIn, b));
+  }
+  @Get('hr/holidays') @RequirePermission('hr.self.use') holidays(@Query() q: unknown) {
+    return this.roster.holidays(parse(S.HolidayQuery, q));
+  }
+  @Post('hr/holidays') @RequirePermission('hr.attendance.manage') addHoliday(@Body() b: unknown) {
+    return this.roster.addHoliday(parse(S.HolidayIn, b));
+  }
+  @Delete('hr/holidays/:id')
+  @RequirePermission('hr.attendance.manage')
+  removeHoliday(@Param('id', ParseUUIDPipe) id: string) {
+    return this.roster.removeHoliday(id);
+  }
+
+  // attendance
+  @Get('attendance') @RequirePermission('hr.attendance.view') days(@Query() q: unknown) {
+    return this.attendance.days(parse(S.AttendanceQuery, q));
+  }
+  @Get('attendance/summary') @RequirePermission('hr.attendance.view') summary(@Query() q: unknown) {
+    return this.attendance.summary(parse(S.SummaryQuery, q));
+  }
+  @Get('attendance/punches') @RequirePermission('hr.attendance.view') punches(@Query() q: unknown) {
+    return this.attendance.punches(parse(S.AttendanceQuery, q));
+  }
+  @Post('attendance/punches') @RequirePermission('hr.attendance.manage') manual(@Body() b: unknown) {
+    return this.attendance.manualPunch(parse(S.ManualPunchIn, b));
+  }
+  @Post('attendance/punches/import')
+  @HttpCode(200)
+  @RequirePermission('hr.attendance.manage')
+  importPunches(@Body() b: unknown) {
+    return this.attendance.importPunches(parse(S.PunchImportIn, b));
+  }
+  @Post('attendance/derive')
+  @HttpCode(200)
+  @RequirePermission('hr.attendance.manage')
+  derive(@Body() b: unknown) {
+    return this.attendance.derive(parse(S.DeriveIn, b));
+  }
+  @Get('punch-corrections') @RequirePermission('hr.attendance.view') corrections(@Query() q: unknown) {
+    return this.attendance.corrections(parse(S.AttendanceQuery, q));
+  }
+  @Post('punch-corrections') @RequirePermission('hr.attendance.correct') correct(@Body() b: unknown) {
+    return this.attendance.correct(parse(S.PunchCorrectionIn, b));
+  }
+}
+
+/**
+ * Payroll periods (spec §8.2 HR "/payroll-periods" with "/lock-inputs", "/export", "/import-results"; OD-12). RESTRICTED
+ * (§13.1): inputs, the export and results need hr.compensation.view (Founder, HR); changes need hr.payroll.manage (HR).
+ */
+@Controller('admin/payroll-periods')
+export class HrPayrollController {
+  constructor(@Inject(PayrollService) private readonly payroll: PayrollService) {}
+
+  @Get() @RequirePermission('hr.payroll.manage', 'hr.compensation.view') list(@Query() q: unknown) {
+    return this.payroll.list(parse(S.PayrollPeriodQuery, q));
+  }
+  @Post() @RequirePermission('hr.payroll.manage') create(@Body() b: unknown) {
+    return this.payroll.create(parse(S.PayrollPeriodIn, b));
+  }
+  @Get(':id') @RequirePermission('hr.compensation.view') get(@Param('id', ParseUUIDPipe) id: string) {
+    return this.payroll.get(id);
+  }
+  @Post(':id/lock-inputs')
+  @HttpCode(200)
+  @RequirePermission('hr.payroll.manage')
+  lock(@Param('id', ParseUUIDPipe) id: string) {
+    return this.payroll.lockInputs(id);
+  }
+  @Post(':id/reopen')
+  @HttpCode(200)
+  @RequirePermission('hr.payroll.manage')
+  reopen(@Param('id', ParseUUIDPipe) id: string) {
+    return this.payroll.reopen(id);
+  }
+  @Post(':id/export')
+  @HttpCode(200)
+  @RequirePermission('hr.compensation.view')
+  export(@Param('id', ParseUUIDPipe) id: string) {
+    return this.payroll.export(id);
+  }
+  @Get(':id/export')
+  @RequirePermission('hr.compensation.view')
+  exportFile(@Param('id', ParseUUIDPipe) id: string) {
+    return this.payroll.exportFile(id);
+  }
+  @Post(':id/import-results')
+  @HttpCode(200)
+  @RequirePermission('hr.payroll.manage')
+  importResults(@Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) {
+    return this.payroll.importResults(id, parse(S.PayrollResultsIn, b));
+  }
+  @Get(':id/results')
+  @RequirePermission('hr.compensation.view')
+  results(@Param('id', ParseUUIDPipe) id: string) {
+    return this.payroll.results(id);
+  }
+}
+
+/** ENZI Store PWA punches at a store or warehouse (spec §7.5 "/api/v1/store/*"). POSTs need an Idempotency-Key. */
+@Controller('store/hr')
+export class HrStoreController {
+  constructor(@Inject(AttendanceService) private readonly attendance: AttendanceService) {}
+
+  @Post('punch') @RequirePermission('hr.self.use') punch(@Body() b: unknown) {
+    return this.attendance.selfPunch(parse(S.StorePunchIn, b), 'store');
+  }
+  @Get('me/attendance') @RequirePermission('hr.self.use') mine(@Query() q: unknown) {
+    return this.attendance.mine(parse(S.SelfAttendanceQuery, q));
   }
 }

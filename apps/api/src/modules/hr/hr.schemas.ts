@@ -122,3 +122,136 @@ export const ClaimListQuery = z.object({
 });
 
 export const SettingIn = z.object({ receiptRequiredAbove: money });
+
+// ---------- attendance (M4, OD-43) ----------
+
+const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'use YYYY-MM');
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'use HH:MM');
+const direction = z.enum(['in', 'out']);
+
+export const ShiftIn = z.object({
+  code: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z0-9][A-Z0-9_-]{0,19}$/),
+  name: z.string().trim().min(1).max(80),
+  startTime: hhmm,
+  endTime: hhmm,
+  breakMinutes: z.number().int().min(0).max(240).default(0),
+  active: z.boolean().default(true),
+});
+
+export const ShiftAssignmentIn = z.object({
+  shiftId: z.uuid(),
+  effectiveFrom: z.iso.date(),
+  /** 0 = Sunday … 6 = Saturday. [ASM OD-43] default: Sunday off. */
+  weeklyOffDays: z.array(z.number().int().min(0).max(6)).max(7).default([0]),
+});
+
+export const HolidayIn = z.object({
+  legalEntityId: z.uuid(),
+  locationId: z.uuid().nullish(),
+  holidayDate: z.iso.date(),
+  name: z.string().trim().min(1).max(120),
+});
+
+export const HolidayQuery = z.object({
+  legalEntityId: z.uuid().optional(),
+  year: z.coerce.number().int().min(2000).max(2100).optional(),
+});
+
+/** Field app check-in / check-out (method `app`). */
+export const SelfPunchIn = z.object({
+  direction,
+  locationId: z.uuid().optional(),
+  geoLat: z.number().min(-90).max(90).optional(),
+  geoLng: z.number().min(-180).max(180).optional(),
+  deviceRef: z.string().max(80).optional(),
+});
+
+/** Store PWA punch at a store or warehouse (method `app`, location required). */
+export const StorePunchIn = SelfPunchIn.extend({ locationId: z.uuid() });
+
+/** HR manual punch (method `manual`). */
+export const ManualPunchIn = z.object({
+  employeeId: z.uuid(),
+  punchedAt: z.iso.datetime({ offset: true }),
+  direction,
+  locationId: z.uuid().nullish(),
+  note: z.string().trim().min(1).max(300),
+});
+
+/** Biometric device import (method `biometric`), I10. Unknown employee numbers are reported, not fatal. */
+export const PunchImportIn = z.object({
+  deviceRef: z.string().trim().min(1).max(80),
+  locationId: z.uuid().nullish(),
+  punches: z
+    .array(
+      z.object({
+        employeeNo: z.string().trim().toUpperCase().min(1).max(30),
+        punchedAt: z.iso.datetime({ offset: true }),
+        direction,
+      }),
+    )
+    .min(1)
+    .max(5000),
+});
+
+export const PunchCorrectionIn = z
+  .object({
+    employeeId: z.uuid(),
+    /** The punch being corrected; omit for a missing punch. */
+    punchId: z.uuid().optional(),
+    correctedTime: z.iso.datetime({ offset: true }),
+    /** Required for a missing punch; defaults to the original punch's direction. */
+    direction: direction.optional(),
+    reason: z.string().trim().min(3).max(500),
+  })
+  .refine((v) => v.punchId || v.direction, { message: 'direction is required for a missing punch' });
+
+export const AttendanceQuery = z.object({
+  employeeId: z.uuid().optional(),
+  legalEntityId: z.uuid().optional(),
+  from: z.iso.date(),
+  to: z.iso.date(),
+  limit: z.coerce.number().int().min(1).max(5000).default(1000),
+});
+
+export const SelfAttendanceQuery = z.object({ from: z.iso.date(), to: z.iso.date() });
+
+export const SummaryQuery = z.object({ legalEntityId: z.uuid(), month });
+
+export const DeriveIn = z.object({
+  legalEntityId: z.uuid(),
+  from: z.iso.date(),
+  to: z.iso.date(),
+  employeeId: z.uuid().optional(),
+});
+
+// ---------- payroll (M4, OD-12) ----------
+
+export const PayrollPeriodIn = z.object({ legalEntityId: z.uuid(), month });
+
+export const PayrollPeriodQuery = z.object({
+  legalEntityId: z.uuid().optional(),
+  status: z.enum(['open', 'inputs_locked', 'exported', 'results_imported', 'posted']).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export const PayrollResultsIn = z.object({
+  providerRef: z.string().max(80).optional(),
+  rows: z
+    .array(
+      z.object({
+        employeeNo: z.string().trim().toUpperCase().min(1).max(30),
+        gross: money,
+        net: money,
+        employerCost: money,
+        currency,
+        providerRef: z.string().max(80).optional(),
+      }),
+    )
+    .min(1)
+    .max(5000),
+});

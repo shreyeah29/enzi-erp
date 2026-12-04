@@ -34,6 +34,9 @@ interface RuleRow {
 }
 
 const AUTO_CLOSE_DAYS = 7;
+
+/** Returns the user id of a user's line manager, or null. Registered by HR (reporting lines live there). */
+export type ManagerResolver = (userId: string) => Promise<string | null>;
 const ACTIVE = ['open', 'acknowledged'];
 
 /**
@@ -42,6 +45,8 @@ const ACTIVE = ['open', 'acknowledged'];
  */
 @Injectable()
 export class ExceptionService {
+  private managerResolver: ManagerResolver | null = null;
+
   constructor(
     @Inject(Db) private readonly db: Db,
     @Inject(AuditService) private readonly audit: AuditService,
@@ -50,6 +55,14 @@ export class ExceptionService {
     @Inject(MessagingService) private readonly messaging: MessagingService,
     @Inject(OrgService) private readonly org: OrgService,
   ) {}
+
+  /**
+   * Optional hook (additive): once HR registers a resolver, escalation also notifies the owner's line manager, in
+   * addition to the rule's escalation role. CTL does not import HR; HR calls this from its onModuleInit.
+   */
+  registerManagerResolver(fn: ManagerResolver) {
+    this.managerResolver = fn;
+  }
 
   /** Find the most specific active holder of a role for a target: location, then legal entity, then global. */
   async userWithRole(roleId: string, t: { legalEntityId?: string | null; locationId?: string | null }) {
@@ -394,7 +407,10 @@ export class ExceptionService {
     });
   }
 
-  /** Job: past-deadline exceptions notify the escalation role (the owner's manager until HR reporting lines exist). They stay open. */
+  /**
+   * Job: past-deadline exceptions notify the rule's escalation role and, when HR has registered a manager resolver, the
+   * owner's line manager too. They stay open.
+   */
   async escalateOverdue(): Promise<number> {
     const rows = await this.db.query<
       ExceptionRow & {
@@ -419,25 +435,24 @@ export class ExceptionService {
               locationId: r.location_id,
             })
           : null;
-        await this.event(r.id, 'escalated', { notifiedUserId: to });
+        const manager = this.managerResolver ? await this.managerResolver(r.owner_user_id) : null;
+        const managerUserId = manager && manager !== to && manager !== r.owner_user_id ? manager : null;
+        await this.event(r.id, 'escalated', { notifiedUserId: to, managerUserId });
         await this.outbox.publish('ctl.exception.overdue', 'ctl.exception', r.id, {
           exceptionNo: r.exception_no,
           ownerUserId: r.owner_user_id,
           notifiedUserId: to,
+          managerUserId,
         });
-        if (to)
-          await this.notifyUser(
-            to,
-            'CTL_EXCEPTION_OVERDUE',
-            {
-              no: r.exception_no,
-              type: r.exception_type,
-              owner: r.owner_name,
-              deadline: r.deadline_at.toISOString(),
-              title: r.title,
-            },
-            r.id,
-          );
+        const vars = {
+          no: r.exception_no,
+          type: r.exception_type,
+          owner: r.owner_name,
+          deadline: r.deadline_at.toISOString(),
+          title: r.title,
+        };
+        if (to) await this.notifyUser(to, 'CTL_EXCEPTION_OVERDUE', vars, r.id);
+        if (managerUserId) await this.notifyUser(managerUserId, 'CTL_EXCEPTION_OVERDUE', vars, r.id);
       });
     }
     return rows.length;

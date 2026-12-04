@@ -16,13 +16,16 @@ import { TripService } from './trip.service.js';
 
 export type ClaimStatus =
   'draft' | 'submitted' | 'manager_approved' | 'rejected' | 'included_in_payroll' | 'paid';
-type ClaimAction = 'submit' | 'withdraw' | 'approve' | 'reject';
-/** included_in_payroll and paid are set by payroll periods in M4 (OD-12). */
+type ClaimAction = 'submit' | 'withdraw' | 'approve' | 'reject' | 'include_in_payroll' | 'release' | 'pay';
+/** included_in_payroll, release (payroll period reopened) and paid are driven by payroll periods (OD-12). */
 export const claimLifecycle = new StateMachine<ClaimStatus, ClaimAction>('expense claim', {
   submit: { from: ['draft'], to: 'submitted' },
   withdraw: { from: ['submitted'], to: 'draft' },
   approve: { from: ['submitted'], to: 'manager_approved' },
   reject: { from: ['submitted'], to: 'rejected' },
+  include_in_payroll: { from: ['manager_approved'], to: 'included_in_payroll' },
+  release: { from: ['included_in_payroll'], to: 'manager_approved' },
+  pay: { from: ['included_in_payroll'], to: 'paid' },
 });
 
 interface ClaimRow {
@@ -357,6 +360,29 @@ export class ExpenseService {
         baseCurrency: c.base_currency,
         overAllowanceBase: c.over_allowance_base,
         approvedBy: o.decidedBy,
+      });
+    }
+  }
+
+  /**
+   * Payroll period hook (same module): move claims through the payroll states, audited per claim. Runs inside the
+   * caller's transaction.
+   */
+  async applyPayrollAction(
+    claimIds: string[],
+    action: 'include_in_payroll' | 'release' | 'pay',
+    periodId: string,
+  ) {
+    for (const id of claimIds) {
+      const c = await lockRow<ClaimRow>(this.db, 'hr.expense_claim', id, 'Expense claim');
+      const status = next(c.status, action);
+      await updateRow(this.db, 'hr.expense_claim', id, { status });
+      await this.audit.record({
+        action: 'state_change',
+        subjectType: CLAIM_SUBJECT,
+        subjectId: id,
+        before: { status: c.status },
+        after: { status, payrollPeriodId: periodId },
       });
     }
   }

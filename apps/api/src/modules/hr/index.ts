@@ -3,3 +3,5 @@ export { HrModule } from './hr.module.js';
 export { EmployeeService } from './employee.service.js';
 export { TripService } from './trip.service.js';
 export { ExpenseService } from './expense.service.js';
+export { AttendanceService } from './attendance.service.js';
+export { PayrollService } from './payroll.service.js';

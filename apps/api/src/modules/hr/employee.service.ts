@@ -331,14 +331,22 @@ export class EmployeeService {
   }
 
   /** Current (latest effective on or before today) compensation per employee. Callers check the permission. */
-  private async currentCompensation(employeeIds: string[]) {
+  private currentCompensation(employeeIds: string[]) {
+    return this.compensationAsOf(employeeIds, null);
+  }
+
+  /**
+   * Compensation in force on a date (null = today) per employee. RESTRICTED: the caller must already have checked
+   * hr.compensation.view and audits the read (payroll export).
+   */
+  async compensationAsOf(employeeIds: string[], date: string | null) {
     const out = new Map<string, ReturnType<EmployeeService['decryptRow']>>();
     if (!employeeIds.length) return out;
     const rows = await this.db.query<CompRow>(
       `SELECT DISTINCT ON (employee_id) * FROM hr.compensation
-       WHERE employee_id = ANY($1::uuid[]) AND effective_from <= current_date
+       WHERE employee_id = ANY($1::uuid[]) AND effective_from <= coalesce($2::date, current_date)
        ORDER BY employee_id, effective_from DESC`,
-      [employeeIds],
+      [employeeIds, date],
     );
     for (const r of rows) out.set(r.employee_id, this.decryptRow(r));
     return out;
