@@ -417,6 +417,28 @@ export class PickService {
     });
   }
 
+  /**
+   * OMS: an order line was cancelled or changed size before packing (DQ 7.8). Its tasks on the fulfilment's lists are
+   * cancelled so the units cannot be packed; picked units go back to their bin (picking moves no stock). Refused once
+   * a live package holds the line. Returns the number of tasks cancelled.
+   */
+  async cancelLineTasks(fulfilmentId: string, orderLineId: string): Promise<number> {
+    return this.db.tx(async () => {
+      const packed = await this.db.one(
+        `SELECT 1 FROM wms.package_line l JOIN wms.package k ON k.id = l.package_id
+         WHERE k.fulfilment_id = $1 AND l.source_line_id = $2 AND k.status <> 'cancelled' LIMIT 1`,
+        [fulfilmentId, orderLineId],
+      );
+      if (packed) throw AppError.conflict('WMS_LINE_PACKED', 'The line is already packed');
+      const rows = await this.db.query(
+        `UPDATE wms.pick_task SET status = 'cancelled', updated_at = now()
+         WHERE source_type = $1 AND source_id = $2 AND source_line_id = $3 AND status <> 'cancelled' RETURNING id`,
+        [FULFILMENT_SOURCE, fulfilmentId, orderLineId],
+      );
+      return rows.length;
+    });
+  }
+
   /** Cancel a list nothing was picked from. Reservations stay with the source document. */
   async cancel(id: string) {
     return this.db.tx(async () => {
