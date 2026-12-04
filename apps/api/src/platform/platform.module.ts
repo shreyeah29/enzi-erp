@@ -1,0 +1,99 @@
+import { Global, Inject, Module, type OnModuleInit } from '@nestjs/common';
+import { AuditController } from './audit/audit.controller.js';
+import { AuditService } from './audit/audit.service.js';
+import { ENV, type Env } from './config/env.js';
+import { FilesController } from './doc/files.controller.js';
+import { FilesService } from './doc/files.service.js';
+import { LocalDiskStorage, OBJECT_STORAGE } from './doc/storage.js';
+import { AccessService } from './iam/access.service.js';
+import { AuthController } from './iam/auth.controller.js';
+import { AuthService } from './iam/auth.service.js';
+import { UsersController } from './iam/users.controller.js';
+import { UsersService } from './iam/users.service.js';
+import { IntegrationController } from './intg/intg.controller.js';
+import { Scheduler } from './jobs/scheduler.js';
+import { LogMessageProvider, MESSAGE_PROVIDER } from './msg/messaging.service.js';
+import { MessagingController } from './msg/messaging.controller.js';
+import { MessagingService } from './msg/messaging.service.js';
+import { NumberingService } from './numbering/numbering.service.js';
+import { OrgController } from './org/org.controller.js';
+import { OrgService } from './org/org.service.js';
+import { OutboxDispatcher } from './outbox/dispatcher.js';
+import { EventBus } from './outbox/event-bus.js';
+import { OutboxService } from './outbox/outbox.service.js';
+import { ApprovalController } from './wf/approval.controller.js';
+import { ApprovalService } from './wf/approval.service.js';
+
+const services = [
+  AuditService,
+  AccessService,
+  AuthService,
+  UsersService,
+  OrgService,
+  NumberingService,
+  ApprovalService,
+  OutboxService,
+  EventBus,
+  OutboxDispatcher,
+  Scheduler,
+  FilesService,
+  MessagingService,
+];
+
+/** PLT (spec §4.1): org, iam, wf, doc, msg, intg, audit. Global so every business module can inject it. */
+@Global()
+@Module({
+  controllers: [
+    AuthController,
+    UsersController,
+    OrgController,
+    ApprovalController,
+    AuditController,
+    FilesController,
+    MessagingController,
+    IntegrationController,
+  ],
+  providers: [
+    ...services,
+    {
+      provide: OBJECT_STORAGE,
+      inject: [ENV],
+      useFactory: (env: Env) =>
+        new LocalDiskStorage(env.FILE_STORAGE_DIR, env.PUBLIC_BASE_URL, env.JWT_SECRET),
+    },
+    { provide: MESSAGE_PROVIDER, useFactory: () => new LogMessageProvider() },
+  ],
+  exports: [...services, OBJECT_STORAGE, MESSAGE_PROVIDER],
+})
+export class PlatformModule implements OnModuleInit {
+  constructor(
+    @Inject(Scheduler) private readonly scheduler: Scheduler,
+    @Inject(OutboxDispatcher) private readonly dispatcher: OutboxDispatcher,
+    @Inject(MessagingService) private readonly messaging: MessagingService,
+    @Inject(ApprovalService) private readonly approvals: ApprovalService,
+    @Inject(FilesService) private readonly files: FilesService,
+  ) {}
+
+  onModuleInit() {
+    this.scheduler.register({
+      code: 'plt.outbox_dispatch',
+      every: 1_000,
+      run: async () => void (await this.dispatcher.drain(3)),
+    });
+    this.scheduler.register({
+      code: 'plt.message_dispatch',
+      every: 5_000,
+      run: async () => ({ sent: await this.messaging.dispatchQueued() }),
+    });
+    this.scheduler.register({
+      code: 'plt.approval_escalation',
+      every: 15 * 60_000,
+      run: async () => ({ escalated: await this.approvals.escalateOverdue() }),
+    });
+    this.scheduler.register({
+      code: 'plt.retention_purge',
+      dailyAt: '03:00',
+      run: async () => ({ purged: await this.files.purgeExpired() }),
+    });
+  }
+}

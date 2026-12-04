@@ -1,5 +1,6 @@
 import { Controller, Get, HttpCode, Inject, Res } from '@nestjs/common';
 import type { HealthResponse } from '@enzi/contracts';
+import { Public } from '../iam/permissions.decorator.js';
 import { HealthService } from './health.service.js';
 
 interface StatusSettable {
@@ -11,6 +12,7 @@ interface StatusSettable {
 export class HealthController {
   constructor(@Inject(HealthService) private readonly health: HealthService) {}
 
+  @Public()
   @Get()
   @HttpCode(200)
   async get(@Res({ passthrough: true }) res: StatusSettable): Promise<HealthResponse> {

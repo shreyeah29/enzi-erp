@@ -6,6 +6,18 @@ const Env = z.object({
   API_PORT: z.coerce.number().int().positive().default(3000),
   DATABASE_URL: z.string().url(),
   APP_VERSION: z.string().default('0.0.0-dev'),
+  /** api = HTTP only; worker = jobs + outbox only; all = both (local development). */
+  PROCESS_ROLE: z.enum(['api', 'worker', 'all']).default('all'),
+  /** HS256 signing key for access tokens. At least 32 characters. */
+  JWT_SECRET: z.string().min(32),
+  /** base64 of 32 random bytes, used for RESTRICTED column encryption (spec §13.3). */
+  DATA_ENCRYPTION_KEY: z
+    .string()
+    .refine((v) => Buffer.from(v, 'base64').length === 32, 'must be base64 of exactly 32 bytes'),
+  FILE_STORAGE_DIR: z.string().default('./.data/files'),
+  PUBLIC_BASE_URL: z.string().url().default('http://localhost:3000'),
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(900),
+  REFRESH_TOKEN_TTL_HOURS: z.coerce.number().int().positive().default(12),
 });
 export type Env = z.infer<typeof Env>;
 
@@ -14,6 +26,9 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
     throw new Error(`Invalid environment: ${issues}`);
+  }
+  if (parsed.data.NODE_ENV === 'production' && parsed.data.JWT_SECRET.startsWith('dev-')) {
+    throw new Error('Invalid environment: JWT_SECRET is a development value');
   }
   return parsed.data;
 }
