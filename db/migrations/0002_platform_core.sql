@@ -2,6 +2,13 @@
 -- Standard columns (id, created_at, created_by, updated_at, updated_by, row_version) on every business table.
 
 -- ---------- helpers ----------
+-- Deterministic RFC 4122 version-4 UUID from a seed key, for reference data that later migrations refer to.
+CREATE OR REPLACE FUNCTION public.enzi_seed_uuid(seed text) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$
+  SELECT (substr(h, 1, 12) || '4' || substr(h, 14, 3) || substr('89ab', (get_byte(decode(substr(h, 17, 2), 'hex'), 0) % 4) + 1, 1)
+          || substr(h, 18, 15))::uuid
+  FROM (SELECT md5(seed) AS h) x;
+$$;
+
 CREATE OR REPLACE FUNCTION public.enzi_forbid_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'table %.% is append-only', TG_TABLE_SCHEMA, TG_TABLE_NAME USING ERRCODE = 'insufficient_privilege';
