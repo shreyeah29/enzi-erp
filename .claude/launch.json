@@ -12,6 +12,12 @@
       "runtimeExecutable": "pnpm",
       "runtimeArgs": ["--filter", "@enzi/field", "dev"],
       "port": 5174
+    },
+    {
+      "name": "storefront",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@enzi/storefront", "dev"],
+      "port": 5176
     }
   ]
 }
