@@ -7,7 +7,7 @@ export const snake = (s: string): string => s.replace(/[A-Z]/g, (c) => `_${c.toL
 export const camel = (s: string): string => s.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
 
 /** snake_case DB row -> camelCase API object (Dates -> ISO strings). */
-export function toApi<T = Record<string, unknown>>(row: Record<string, unknown>): T {
+export function toApi<T = Record<string, unknown>>(row: object): T {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(row)) out[camel(k)] = v instanceof Date ? v.toISOString() : v;
   return out as T;
