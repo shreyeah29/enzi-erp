@@ -93,7 +93,19 @@ describe('Staff PIN sign-in on the till (spec §7.7)', () => {
         .findByRole('dialog', { name: 'Set my till PIN' }, { timeout: 2000 })
         .catch(() => null);
     }
-    if (!dialog) throw new Error('the Set my till PIN dialog never opened');
+    if (!dialog) {
+      const all = screen.queryAllByRole('dialog', { hidden: true });
+      const items = screen.queryAllByRole('menuitem', { hidden: true }).map((e) => e.textContent);
+      throw new Error(
+        `the Set my till PIN dialog never opened; dialogs=${JSON.stringify(
+          all.map((d) => [
+            d.getAttribute('aria-labelledby'),
+            d.textContent?.slice(0, 60),
+            d.closest('[style*="display: none"]') !== null,
+          ]),
+        )}; menuitems=${JSON.stringify(items)}; body=${document.body.innerHTML.length}`,
+      );
+    }
     await user.type(within(dialog).getByLabelText('Current password'), 'secret-pass');
     await user.type(within(dialog).getByLabelText('New PIN'), '482915');
     await user.type(within(dialog).getByLabelText('Repeat the PIN'), '482916');
