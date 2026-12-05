@@ -15,7 +15,7 @@ export class OutboxService {
   ): Promise<string> {
     const id = uuidv7();
     await this.db.query(
-      `INSERT INTO intg.outbox_event (id, event_type, aggregate_type, aggregate_id, payload) VALUES ($1,$2,$3,$4,$5)`,
+      `INSERT INTO intg.outbox_event (id, event_type, aggregate_type, aggregate_id, payload, occurred_at) VALUES ($1,$2,$3,$4,$5, clock_timestamp())`,
       [id, eventType, aggregateType, aggregateId, JSON.stringify({ v: 1, ...payload })],
     );
     return id;
