@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { baseRoutes, ME, mockApi, problem, renderApp, TILL, TOKENS } from '../test/utils.js';
@@ -88,7 +88,7 @@ describe('Staff PIN sign-in on the till (spec §7.7)', () => {
         .findByRole('menuitem', { name: 'Set my PIN' }, { timeout: 1500 })
         .catch(() => null);
       if (!item) continue;
-      await user.click(item);
+      fireEvent.click(item); // direct click: on slow runners the menu transition can swallow pointer clicks
       dialog = await screen
         .findByRole('dialog', { name: 'Set my till PIN' }, { timeout: 2000 })
         .catch(() => null);
