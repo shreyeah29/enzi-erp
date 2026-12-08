@@ -56,6 +56,13 @@ const Env = z.object({
   PUBLIC_BASE_URL: z.string().url().default('http://localhost:3000'),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(900),
   REFRESH_TOKEN_TTL_HOURS: z.coerce.number().int().positive().default(12),
+  /** Storefront customer refresh token lifetime (spec §7.7: 30 days). */
+  CUSTOMER_REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
+  /**
+   * `Secure` flag on the refresh-token cookies (SECURITY_REVIEW M2). Default: on, except NODE_ENV development and
+   * test. Set false only for local plain-http set-ups that are not on localhost.
+   */
+  AUTH_COOKIE_SECURE: bool.optional(),
   /** Messaging adapters per channel (spec §9.2 I4-I6, providers not chosen: OD-25). `log` never contacts anyone. */
   MSG_WHATSAPP_PROVIDER: z.enum(['log', 'bsp_stub']).default('log'),
   MSG_EMAIL_PROVIDER: z.enum(['log', 'api_stub']).default('log'),

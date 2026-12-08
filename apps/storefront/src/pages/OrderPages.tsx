@@ -32,7 +32,7 @@ function Address({ o }: { o: Order }) {
 /** Order confirmation after checkout: confirms the payment with the verify call (I1) until the gateway settles. */
 export function ConfirmationPage() {
   const { orderNo } = useParams({ from: '/order/$orderNo' });
-  const { api, signedIn } = useStore();
+  const { api, signedIn, resuming } = useStore();
   const [checks, setChecks] = useState(0);
   const order = useQuery({
     queryKey: ['order-verify', orderNo, checks],
@@ -42,6 +42,7 @@ export function ConfirmationPage() {
   });
   const qc = useQueryClient();
 
+  if (!signedIn && resuming) return <Loading />;
   if (!signedIn)
     return (
       <section className="section narrow">
@@ -237,13 +238,14 @@ export function OrderLines({
 /** UI-30 My orders: one order with per-line status, change size or cancel until packed, tracking. */
 export function OrderDetailPage() {
   const { orderNo } = useParams({ from: '/account/orders/$orderNo' });
-  const { api, signedIn } = useStore();
+  const { api, signedIn, resuming } = useStore();
   const qc = useQueryClient();
   const order = useQuery({
     queryKey: ['order', orderNo],
     enabled: signedIn,
     queryFn: () => api.myOrder(orderNo),
   });
+  if (!signedIn && resuming) return <Loading />;
   if (!signedIn)
     return (
       <section className="section narrow">

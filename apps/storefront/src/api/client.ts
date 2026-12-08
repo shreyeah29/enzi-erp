@@ -32,34 +32,45 @@ export interface TokenStore {
   get(): string | null;
   set(token: string, expiresInSeconds: number): void;
   clear(): void;
+  /** A token was set and has run out (it can be renewed from the refresh cookie). */
+  expired(): boolean;
 }
 
-const TOKEN_KEY = 'enzi.customerToken';
-
-/** The customer token (spec §8.2 "customer / guest token") kept in localStorage until it expires. */
-export const browserTokenStore: TokenStore = {
+/**
+ * The customer token (spec §8.2 "customer / guest token") kept in memory only (SECURITY_REVIEW M2). The 30-day
+ * refresh token is an `HttpOnly; Secure; SameSite=Strict` cookie scoped to `/api/v1/commerce/auth`, which page
+ * scripts cannot read; after a reload the app gets a new customer token from `/auth/refresh`.
+ */
+export class MemoryTokenStore implements TokenStore {
+  private token: string | null = null;
+  private expiresAt = 0;
   get() {
-    const raw = localStorage.getItem(TOKEN_KEY);
-    if (!raw) return null;
-    try {
-      const v = JSON.parse(raw) as { token: string; expiresAt: number };
-      if (v.expiresAt > Date.now()) return v.token;
-    } catch {
-      /* fall through */
-    }
-    localStorage.removeItem(TOKEN_KEY);
-    return null;
-  },
-  set(token, expiresInSeconds) {
-    localStorage.setItem(
-      TOKEN_KEY,
-      JSON.stringify({ token, expiresAt: Date.now() + expiresInSeconds * 1000 }),
-    );
-  },
+    return this.token && this.expiresAt > Date.now() ? this.token : null;
+  }
+  set(token: string, expiresInSeconds: number) {
+    this.token = token;
+    this.expiresAt = Date.now() + expiresInSeconds * 1000;
+  }
   clear() {
-    localStorage.removeItem(TOKEN_KEY);
-  },
-};
+    this.token = null;
+    this.expiresAt = 0;
+  }
+  expired() {
+    return this.token !== null && this.expiresAt <= Date.now();
+  }
+}
+
+/** Remove the customer token older builds kept in localStorage (before SECURITY_REVIEW M2). */
+export function forgetStoredCustomerToken(): void {
+  try {
+    localStorage.removeItem('enzi.customerToken');
+  } catch {
+    // storage unavailable: nothing to remove
+  }
+}
+
+/** Sent on every call: `/auth/refresh` and `/auth/logout` refuse a request without it (CSRF defence). */
+export const CSRF_HEADERS = { 'X-Requested-With': 'XMLHttpRequest' } as const;
 
 export interface ClientOptions {
   baseUrl?: string;
@@ -71,6 +82,7 @@ export interface ClientOptions {
 export class CommerceClient {
   private readonly baseUrl: string;
   private readonly listeners = new Set<() => void>();
+  private refreshing: Promise<boolean> | null = null;
 
   constructor(private readonly opts: ClientOptions) {
     this.baseUrl = opts.baseUrl ?? '/api/v1/commerce';
@@ -94,15 +106,71 @@ export class CommerceClient {
     return this.request<T>('POST', path, body ?? {});
   }
 
+  /**
+   * Get a new customer token from the httpOnly refresh cookie (single flight: the token rotates on every use).
+   * False when there is no valid session; the in-memory token is then cleared.
+   */
+  refresh(): Promise<boolean> {
+    this.refreshing ??= this.doRefresh().finally(() => {
+      this.refreshing = null;
+    });
+    return this.refreshing;
+  }
+
+  private async doRefresh(): Promise<boolean> {
+    try {
+      const t = await this.send<{ customerToken: string; expiresIn: number }>('POST', '/auth/refresh', false);
+      this.tokens.set(t.customerToken, t.expiresIn);
+      return true;
+    } catch (e) {
+      if (isApiError(e) && e.code !== 'NETWORK_ERROR') this.tokens.clear();
+      return false;
+    }
+  }
+
+  /** End the session: the API revokes the refresh token and clears its cookie. */
+  async logout(): Promise<void> {
+    try {
+      await this.send<void>('POST', '/auth/logout', false);
+    } finally {
+      this.tokens.clear();
+    }
+  }
+
   async request<T>(
     method: string,
     path: string,
     body?: unknown,
     query?: Record<string, string | undefined>,
   ): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json, application/problem+json' };
+    // The in-memory token ran out while the tab stayed open: renew it from the cookie before calling.
+    if (!this.tokens.get() && this.tokens.expired() && !(await this.refresh()) && !this.tokens.expired())
+      for (const fn of this.listeners) fn(); // the cookie was refused: the session is over
+    const hadSession = !!this.tokens.get();
+    try {
+      return await this.send<T>(method, path, true, body, query);
+    } catch (e) {
+      if (!hadSession || !isApiError(e) || e.status !== 401 || e.code !== 'OMS_SESSION_INVALID') throw e;
+      // The API refused the token: one refresh from the cookie, then retry once.
+      if (await this.refresh()) return this.send<T>(method, path, true, body, query);
+      for (const fn of this.listeners) fn();
+      throw e;
+    }
+  }
+
+  private async send<T>(
+    method: string,
+    path: string,
+    auth: boolean,
+    body?: unknown,
+    query?: Record<string, string | undefined>,
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json, application/problem+json',
+      ...CSRF_HEADERS,
+    };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    const token = this.tokens.get();
+    const token = auth ? this.tokens.get() : null;
     if (token) headers.Authorization = `Bearer ${token}`;
     let url = `${this.baseUrl}${path}`;
     if (query) {
@@ -111,7 +179,8 @@ export class CommerceClient {
       const s = qs.toString();
       if (s) url += `?${s}`;
     }
-    const init: RequestInit = { method, headers };
+    // same-origin: the refresh cookie goes to our own API only.
+    const init: RequestInit = { method, headers, credentials: 'same-origin' };
     if (body !== undefined) init.body = JSON.stringify(body);
     let res: Response;
     try {
@@ -143,10 +212,7 @@ export class CommerceClient {
             status: res.status,
             code: `HTTP_${res.status}`,
           });
-      if (err.status === 401 && token && err.code === 'OMS_SESSION_INVALID') {
-        this.tokens.clear();
-        for (const fn of this.listeners) fn();
-      }
+      if (err.status === 401 && token && err.code === 'OMS_SESSION_INVALID') this.tokens.clear();
       throw err;
     }
     return data as T;

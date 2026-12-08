@@ -27,14 +27,20 @@ export function App({
   queryClient,
   router,
   pingIntervalMs,
+  mantineEnv,
 }: {
   client: ApiClient;
   queryClient: QueryClient;
   router: AnyRouter;
   pingIntervalMs?: number;
+  /**
+   * Tests pass `test`: Mantine then skips transitions and the popover "hide when the target is detached" check, which
+   * in jsdom (every element measures 0×0) hides an open menu as soon as its position is computed.
+   */
+  mantineEnv?: 'default' | 'test';
 }) {
   return (
-    <MantineProvider theme={theme}>
+    <MantineProvider theme={theme} {...(mantineEnv ? { env: mantineEnv } : {})}>
       <Notifications position="top-center" limit={3} />
       <QueryClientProvider client={queryClient}>
         <ApiProvider client={client}>

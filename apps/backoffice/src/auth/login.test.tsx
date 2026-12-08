@@ -90,7 +90,7 @@ describe('login flow', () => {
     expect(tokens.getAccessToken()).toBe('access-2');
   });
 
-  it('resumes a session from the refresh token and signs out', async () => {
+  it('resumes a session from the refresh cookie and signs out', async () => {
     const { calls } = mockApi({
       'POST /auth/refresh': TOKENS,
       'GET /auth/me': ME,
@@ -104,6 +104,11 @@ describe('login flow', () => {
     await user.click(await screen.findByRole('menuitem', { name: 'Sign out', hidden: true }));
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
     await waitFor(() => expect(calls.some((c) => c.path === '/auth/logout')).toBe(true));
-    expect(tokens.getRefreshToken()).toBeNull();
+    const logout = calls.find((c) => c.path === '/auth/logout')!;
+    expect(logout.body).toBeUndefined(); // the cookie carries the token
+    expect(logout.headers.get('X-Requested-With')).toBe('XMLHttpRequest');
+    expect(calls.find((c) => c.path === '/auth/refresh')!.body).toBeUndefined();
+    expect(tokens.getAccessToken()).toBeNull();
+    expect(Object.keys(sessionStorage)).toEqual([]);
   });
 });

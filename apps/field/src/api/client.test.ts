@@ -6,7 +6,7 @@ const ok = (body: unknown) =>
   new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
 function client(fetchImpl: typeof fetch) {
-  return new ApiClient({ tokens: new MemoryTokenStore('t', 'r'), fetch: fetchImpl, retryDelayMs: 0 });
+  return new ApiClient({ tokens: new MemoryTokenStore('t'), fetch: fetchImpl, retryDelayMs: 0 });
 }
 
 const headerOf = (init: RequestInit | undefined, name: string) => new Headers(init?.headers).get(name);

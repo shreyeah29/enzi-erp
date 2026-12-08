@@ -94,7 +94,6 @@ export const ME = {
 
 export const TOKENS = {
   accessToken: 'access-1',
-  refreshToken: 'refresh-token-000000000001',
   expiresIn: 900,
   mfaEnrolmentRequired: false,
 };
@@ -238,8 +237,17 @@ export function baseRoutes(session: object | null = SESSION) {
 }
 
 /**
- * Render the whole app at `path`, signed in (session resume from a refresh token) on an enrolled till unless
- * `device: null` is given.
+ * Without a session the browser has no refresh cookie to send, so the API answers `/auth/refresh` with 401. Tests
+ * that start signed out use this fetch, so a mocked `POST /auth/refresh` route does not sign them in.
+ */
+export const noSessionCookieFetch: typeof fetch = (input, init) =>
+  String(input).endsWith('/auth/refresh')
+    ? Promise.resolve(problem(401, 'TOKEN_INVALID'))
+    : globalThis.fetch(input, init);
+
+/**
+ * Render the whole app at `path`, signed in (session resume: the browser holds a refresh cookie) unless
+ * `signedIn: false`, on an enrolled till unless `device: null` is given.
  */
 export function renderApp(
   path = '/',
@@ -247,8 +255,13 @@ export function renderApp(
 ) {
   const device = opts.device === undefined ? TILL : opts.device;
   if (device) saveDevice(device);
-  const tokens = new MemoryTokenStore(null, opts.signedIn === false ? null : 'refresh-token-000000000000');
-  const client = new ApiClient({ tokens, retryDelayMs: 0, deviceToken });
+  const tokens = new MemoryTokenStore();
+  const client = new ApiClient({
+    tokens,
+    retryDelayMs: 0,
+    deviceToken,
+    ...(opts.signedIn === false ? { fetch: noSessionCookieFetch } : {}),
+  });
   const queryClient = createQueryClient();
   const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
   const utils = render(
@@ -257,6 +270,7 @@ export function renderApp(
       queryClient={queryClient}
       router={router}
       pingIntervalMs={opts.pingIntervalMs ?? 60_000}
+      mantineEnv="test"
     />,
   );
   return { ...utils, client, tokens, router, queryClient };

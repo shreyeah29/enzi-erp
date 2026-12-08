@@ -2,7 +2,7 @@ import { createMemoryHistory } from '@tanstack/react-router';
 import { render } from '@testing-library/react';
 import { vi } from 'vitest';
 import { App, createQueryClient } from '../App.js';
-import { browserTokenStore, CommerceClient } from '../api/client.js';
+import { CommerceClient, MemoryTokenStore } from '../api/client.js';
 import type { Colourway, Order, OrderLine, SizeOption, StyleView } from '../api/types.js';
 import { createAppRouter } from '../router.js';
 
@@ -45,15 +45,22 @@ export function mockApi(routes: Record<string, Handler | Response | object>) {
   return { fetch: fn as unknown as typeof fetch, calls };
 }
 
+/** The customer token of the next `renderApp` (set by `signInAs`); in memory, like the app's own store. */
+let pendingToken: string | null = null;
+
 export function renderApp(path: string, f: typeof fetch) {
-  const client = new CommerceClient({ tokens: browserTokenStore, fetch: f });
+  const tokens = new MemoryTokenStore();
+  if (pendingToken) tokens.set(pendingToken, 3600);
+  pendingToken = null;
+  const client = new CommerceClient({ tokens, fetch: f });
   const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
   const utils = render(<App client={client} queryClient={createQueryClient()} router={router} />);
-  return { ...utils, router };
+  return { ...utils, router, client };
 }
 
+/** Start the next `renderApp` signed in with this customer token. */
 export function signInAs(token = 'customer-token') {
-  browserTokenStore.set(token, 3600);
+  pendingToken = token;
 }
 
 // ---------- fixtures ----------

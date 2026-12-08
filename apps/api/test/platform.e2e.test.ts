@@ -7,6 +7,7 @@ import { NumberingService } from '../src/platform/numbering/numbering.service.js
 import { OrgService } from '../src/platform/org/org.service.js';
 import { ApprovalService } from '../src/platform/wf/approval.service.js';
 import { Harness, PASSWORD, uniq } from './support/harness.js';
+import { cookieAuth, refreshCookie } from './support/session-cookie.js';
 
 const h = new Harness();
 beforeAll(() => h.start());
@@ -70,15 +71,13 @@ describe('authentication', () => {
       .post('/api/v1/auth/login')
       .send({ email: u.email, password: PASSWORD })
       .expect(200);
-    const r1 = await h
-      .http()
-      .post('/api/v1/auth/refresh')
-      .send({ refreshToken: login.body.refreshToken })
-      .expect(200);
-    expect(r1.body.refreshToken).not.toBe(login.body.refreshToken);
-    const reuse = await h.http().post('/api/v1/auth/refresh').send({ refreshToken: login.body.refreshToken });
+    const first = refreshCookie(login)!;
+    const r1 = await h.http().post('/api/v1/auth/refresh').set(cookieAuth(first)).expect(200);
+    const second = refreshCookie(r1)!;
+    expect(second).not.toBe(first);
+    const reuse = await h.http().post('/api/v1/auth/refresh').set(cookieAuth(first));
     expect(reuse.body.code).toBe('TOKEN_REUSED');
-    const after = await h.http().post('/api/v1/auth/refresh').send({ refreshToken: r1.body.refreshToken });
+    const after = await h.http().post('/api/v1/auth/refresh').set(cookieAuth(second));
     expect(after.status).toBe(401); // whole chain revoked
   });
 

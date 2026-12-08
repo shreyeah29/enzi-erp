@@ -36,7 +36,8 @@ export function endpoints(api: ApiClient) {
     auth: {
       login: (b: { email: string; password: string; totp?: string }) =>
         api.post('/auth/login', b, { auth: false, schema: TokenPairSchema }),
-      logout: (refreshToken: string) => api.post<void>('/auth/logout', { refreshToken }, { auth: false }),
+      /** Revokes the refresh cookie's token and clears the cookie. */
+      logout: () => api.post<void>('/auth/logout', undefined, { auth: false }),
       me: () => api.get('/auth/me', { schema: MeSchema }),
       mfaEnrol: () => api.post('/auth/mfa/enrol', undefined, { schema: MfaEnrolSchema }),
       mfaConfirm: (code: string) => api.post('/auth/mfa/confirm', { code }, { schema: TokenPairSchema }),

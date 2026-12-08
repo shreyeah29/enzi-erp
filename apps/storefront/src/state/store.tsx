@@ -9,6 +9,8 @@ const CART_KEY = 'enzi.cartToken';
 interface StoreValue {
   api: CommerceApi;
   signedIn: boolean;
+  /** True until the start-up check of the refresh cookie has finished (pages that need a session wait for it). */
+  resuming: boolean;
   signIn: (t: CustomerToken) => void;
   signOut: () => void;
   cartToken: string | null;
@@ -17,11 +19,32 @@ interface StoreValue {
 
 const Ctx = createContext<StoreValue | null>(null);
 
-/** App-wide state: the Commerce API, the customer session and the cart token (both kept in localStorage). */
+/**
+ * App-wide state: the Commerce API, the customer session (token in memory, refresh token in an httpOnly cookie) and
+ * the cart token (localStorage).
+ */
 export function StoreProvider({ client, children }: { client: CommerceClient; children: ReactNode }) {
   const qc = useQueryClient();
   const api = useMemo(() => commerceApi(client), [client]);
   const [signedIn, setSignedIn] = useState(() => !!client.tokens.get());
+  const [resuming, setResuming] = useState(() => !client.tokens.get());
+
+  // Resume the session after a reload: the httpOnly refresh cookie (if any) gives a new customer token.
+  useEffect(() => {
+    if (client.tokens.get()) return;
+    let cancelled = false;
+    void client.refresh().then((ok) => {
+      if (cancelled) return;
+      setResuming(false);
+      if (ok) {
+        setSignedIn(true);
+        void qc.invalidateQueries();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, qc]);
   const [cartToken, setCartTokenState] = useState<string | null>(() => localStorage.getItem(CART_KEY));
 
   const signIn = useCallback(
@@ -33,7 +56,7 @@ export function StoreProvider({ client, children }: { client: CommerceClient; ch
     [client, qc],
   );
   const signOut = useCallback(() => {
-    client.tokens.clear();
+    void client.logout().catch(() => undefined); // revokes the refresh token and clears the cookie
     setSignedIn(false);
     qc.removeQueries({ queryKey: ['me'] });
   }, [client, qc]);
@@ -52,8 +75,8 @@ export function StoreProvider({ client, children }: { client: CommerceClient; ch
   }, []);
 
   const value = useMemo(
-    () => ({ api, signedIn, signIn, signOut, cartToken, setCartToken }),
-    [api, signedIn, signIn, signOut, cartToken, setCartToken],
+    () => ({ api, signedIn, resuming, signIn, signOut, cartToken, setCartToken }),
+    [api, signedIn, resuming, signIn, signOut, cartToken, setCartToken],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

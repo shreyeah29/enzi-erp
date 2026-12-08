@@ -5,13 +5,12 @@ import { MemoryTokenStore } from './tokens.js';
 
 const pair = (n: number) => ({
   accessToken: `access-${n}`,
-  refreshToken: `refresh-token-${String(n).padStart(20, '0')}`,
   expiresIn: 900,
   mfaEnrolmentRequired: false,
 });
 
 function setup(handler: (url: string, init: RequestInit) => Response | Promise<Response>) {
-  const tokens = new MemoryTokenStore('access-0', 'refresh-token-0000000000000000000');
+  const tokens = new MemoryTokenStore('access-0');
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
     handler(String(input), init ?? {}),
   );
@@ -90,17 +89,19 @@ describe('ApiClient', () => {
 
   it('returns undefined for 204 responses', async () => {
     const { client } = setup(() => new Response(null, { status: 204 }));
-    await expect(
-      client.post('/auth/logout', { refreshToken: 'x' }, { auth: false }),
-    ).resolves.toBeUndefined();
+    await expect(client.post('/auth/logout', undefined, { auth: false })).resolves.toBeUndefined();
   });
 
-  it('refreshes once on 401 and retries with the new token', async () => {
+  it('refreshes once on 401 from the httpOnly cookie (no token in the body) and retries', async () => {
     let refreshes = 0;
     const { client, fetch, tokens } = setup((url, init) => {
       if (url.endsWith('/auth/refresh')) {
         refreshes++;
-        expect(JSON.parse(String(init.body))).toEqual({ refreshToken: 'refresh-token-0000000000000000000' });
+        // The browser sends the cookie; the client sends no token, only the CSRF header.
+        expect(init.body).toBeUndefined();
+        expect(new Headers(init.headers).get('X-Requested-With')).toBe('XMLHttpRequest');
+        expect(init.credentials).toBe('same-origin');
+        expect(auth(init)).toBeNull();
         return json(pair(1));
       }
       return auth(init) === 'Bearer access-1' ? json({ ok: 1 }) : problem(401, 'TOKEN_INVALID');
@@ -109,7 +110,6 @@ describe('ApiClient', () => {
     expect(refreshes).toBe(1);
     expect(fetch).toHaveBeenCalledTimes(3);
     expect(tokens.getAccessToken()).toBe('access-1');
-    expect(tokens.getRefreshToken()).toBe(pair(1).refreshToken);
   });
 
   it('shares one refresh between concurrent 401s (single flight)', async () => {
@@ -141,8 +141,24 @@ describe('ApiClient', () => {
     const err = (await client.get('/admin/users').catch((e: unknown) => e)) as ApiError;
     expect(err.code).toBe('TOKEN_INVALID');
     expect(tokens.getAccessToken()).toBeNull();
-    expect(tokens.getRefreshToken()).toBeNull();
     expect(events).toEqual(['session_expired']);
+  });
+
+  it('a quiet refresh (app start without a session cookie) does not report an expired session', async () => {
+    const { client, tokens } = setup(() => problem(401, 'TOKEN_INVALID'));
+    const events: string[] = [];
+    client.subscribe((e) => events.push(e));
+    await expect(client.refresh({ quiet: true })).resolves.toBe(false);
+    expect(tokens.getAccessToken()).toBeNull();
+    expect(events).toEqual([]);
+  });
+
+  it('never keeps a token in web storage', async () => {
+    const { client, tokens } = setup(() => json(pair(7)));
+    await client.refresh();
+    expect(tokens.getAccessToken()).toBe('access-7');
+    expect(Object.keys(localStorage)).toEqual([]);
+    expect(Object.keys(sessionStorage)).toEqual([]);
   });
 
   it('does not refresh for unauthenticated calls such as login', async () => {

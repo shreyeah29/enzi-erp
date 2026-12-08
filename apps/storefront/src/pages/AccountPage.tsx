@@ -223,9 +223,10 @@ function Preferences({ me }: { me: Me }) {
 
 /** Account (spec §12.2 ENZI Commerce): orders, membership and points, preferences. */
 export function AccountPage() {
-  const { api, signedIn, signOut } = useStore();
+  const { api, signedIn, resuming, signOut } = useStore();
   const me = useQuery({ queryKey: ['me'], enabled: signedIn, queryFn: () => api.me() });
 
+  if (!signedIn && resuming) return <Loading />;
   if (!signedIn)
     return (
       <section className="section narrow">

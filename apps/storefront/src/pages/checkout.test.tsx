@@ -136,7 +136,8 @@ describe('checkout (W8, AC-39 UI)', () => {
     });
     // The customer token from checkout signs the customer in; the cart is finished.
     expect(localStorage.getItem('enzi.cartToken')).toBeNull();
-    expect(localStorage.getItem('enzi.customerToken')).toContain('new-customer-token');
+    // The token stays in memory (the payment verify call carries it); nothing is written to web storage.
+    expect(localStorage.getItem('enzi.customerToken')).toBeNull();
     expect(api.calls.some((c) => c.path === '/me/orders/ENZ-00000001/payment/verify')).toBe(true);
   });
 

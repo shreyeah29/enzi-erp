@@ -7,6 +7,7 @@ import { AuthService } from '../src/platform/iam/auth.service.js';
 import { totp } from '../src/platform/iam/crypto.js';
 import { ApprovalService } from '../src/platform/wf/approval.service.js';
 import { Harness, PASSWORD, uniq } from './support/harness.js';
+import { cookieAuth, refreshCookie } from './support/session-cookie.js';
 
 /**
  * Remediation of docs/operations/SECURITY_REVIEW.md (H1-H3, M1, M4, M5, M7). Runs in the serial group, after the
@@ -133,7 +134,7 @@ describe('H2 role assignment', () => {
     const refresh = await h
       .http()
       .post('/api/v1/auth/refresh')
-      .send({ refreshToken: login.body.refreshToken });
+      .set(cookieAuth(refreshCookie(login)!));
     expect(refresh.status).toBe(401);
 
     // Sensitive role: pending until the Founder approves; the grantee can never approve it.

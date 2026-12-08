@@ -11,12 +11,24 @@ import {
   Put,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import { Db } from '../../platform/db/db.js';
 import type { RawBodyReq } from '../../platform/http/webhook-signature.js';
 import { insertRow, toApiAll } from '../../platform/db/sql.js';
 import { parse } from '../../platform/http/validation.js';
 import { Public, RequirePermission } from '../../platform/iam/permissions.decorator.js';
+import { ENV, type Env } from '../../platform/config/env.js';
+import {
+  assertCsrfHeader,
+  clearRefreshCookie,
+  type CookieResponse,
+  CSRF_HEADER,
+  CUSTOMER_REFRESH_COOKIE,
+  readCookie,
+  refreshTokenFrom,
+  withRefreshCookie,
+} from '../../platform/iam/session-cookie.js';
 import { CatalogueService } from './catalogue.service.js';
 import { CustomerSession } from './customer-session.js';
 import { FulfilmentService } from './fulfilment.service.js';
@@ -34,7 +46,13 @@ export class CommerceController {
     @Inject(CatalogueService) private readonly catalogue: CatalogueService,
     @Inject(OrderService) private readonly orders: OrderService,
     @Inject(CustomerSession) private readonly session: CustomerSession,
+    @Inject(ENV) private readonly env: Env,
   ) {}
+
+  /** The customer refresh token goes into the httpOnly `enzi_crt` cookie, not the JSON body (SECURITY_REVIEW M2). */
+  private cookie<T extends { refreshToken?: string }>(res: CookieResponse, r: T) {
+    return withRefreshCookie(res, CUSTOMER_REFRESH_COOKIE, this.session.refreshMaxAgeSeconds, this.env, r);
+  }
 
   @Public() @Get('catalogue/styles') async styles(@Query() q: unknown, @Headers() h: H) {
     return this.catalogue.listStyles(parse(S.CatalogueQuery, q), await this.session.optional(h));
@@ -53,8 +71,27 @@ export class CommerceController {
   @Public() @Post('auth/otp/request') @HttpCode(200) otpRequest(@Body() b: unknown) {
     return this.orders.requestOtp(parse(S.OtpRequestIn, b));
   }
-  @Public() @Post('auth/otp/verify') @HttpCode(200) otpVerify(@Body() b: unknown) {
-    return this.orders.verifyOtp(parse(S.OtpVerifyIn, b));
+  @Public() @Post('auth/otp/verify') @HttpCode(200) async otpVerify(
+    @Body() b: unknown,
+    @Res({ passthrough: true }) res: CookieResponse,
+  ) {
+    return this.cookie(res, await this.orders.verifyOtp(parse(S.OtpVerifyIn, b)));
+  }
+  /** Renew the customer token from the refresh cookie; needs the `X-Requested-With` header (CSRF). */
+  @Public() @Post('auth/refresh') @HttpCode(200) async refresh(
+    @Headers() h: Record<string, string | string[] | undefined>,
+    @Res({ passthrough: true }) res: CookieResponse,
+  ) {
+    return this.cookie(res, await this.session.refresh(refreshTokenFrom(h, CUSTOMER_REFRESH_COOKIE)));
+  }
+  @Public() @Post('auth/logout') @HttpCode(204) async logout(
+    @Headers() h: Record<string, string | string[] | undefined>,
+    @Res({ passthrough: true }) res: CookieResponse,
+  ) {
+    assertCsrfHeader(h[CSRF_HEADER]);
+    const token = readCookie(h.cookie, CUSTOMER_REFRESH_COOKIE.name);
+    if (token) await this.session.logout(token);
+    clearRefreshCookie(res, CUSTOMER_REFRESH_COOKIE, this.env);
   }
 
   // ---------- cart and checkout ----------
@@ -71,8 +108,15 @@ export class CommerceController {
   ) {
     return this.catalogue.setCartLine(token, parse(S.CartLineIn, b), await this.session.optional(h));
   }
-  @Public() @Post('checkout') async checkout(@Body() b: unknown, @Headers() h: H) {
-    return this.orders.checkout(parse(S.CheckoutIn, b), await this.session.optional(h));
+  @Public() @Post('checkout') async checkout(
+    @Body() b: unknown,
+    @Headers() h: H,
+    @Res({ passthrough: true }) res: CookieResponse,
+  ) {
+    return this.cookie(
+      res,
+      await this.orders.checkout(parse(S.CheckoutIn, b), await this.session.optional(h)),
+    );
   }
 
   // ---------- the signed-in customer ----------

@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Headers, HttpCode, Inject, Post } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Inject, Post, Res } from '@nestjs/common';
 import { z } from 'zod';
+import { ENV, type Env } from '../config/env.js';
 import { RequestContext } from '../context/request-context.js';
 import { Db } from '../db/db.js';
 import { AppError } from '../errors/app-error.js';
@@ -7,6 +8,16 @@ import { parse } from '../http/validation.js';
 import { AccessService } from './access.service.js';
 import { AuthService, DEVICE_TOKEN_HEADER } from './auth.service.js';
 import { AllowMfaPending, Public } from './permissions.decorator.js';
+import {
+  clearRefreshCookie,
+  type CookieResponse,
+  readCookie,
+  refreshTokenFrom,
+  STAFF_REFRESH_COOKIE,
+  assertCsrfHeader,
+  CSRF_HEADER,
+  withRefreshCookie,
+} from './session-cookie.js';
 
 const Login = z.object({
   email: z.email(),
@@ -16,7 +27,6 @@ const Login = z.object({
     .regex(/^\d{6}$/)
     .optional(),
 });
-const Refresh = z.object({ refreshToken: z.string().min(20) });
 const MfaCode = z.object({ code: z.string().regex(/^\d{6}$/) });
 const Pin = z.string().regex(/^\d{6}$/, 'PIN must be 6 digits');
 /** Staff PIN sign-in on a registered device: the staff member picked on the till (userId) or their email. */
@@ -32,30 +42,52 @@ export class AuthController {
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(AccessService) private readonly access: AccessService,
     @Inject(Db) private readonly db: Db,
+    @Inject(ENV) private readonly env: Env,
   ) {}
+
+  /** The refresh token goes into the httpOnly cookie, never into the JSON body (spec §7.7, SECURITY_REVIEW M2). */
+  private cookie<T extends { refreshToken?: string }>(res: CookieResponse, pair: T) {
+    return withRefreshCookie(
+      res,
+      STAFF_REFRESH_COOKIE,
+      this.env.REFRESH_TOKEN_TTL_HOURS * 3600,
+      this.env,
+      pair,
+    );
+  }
 
   @Public()
   @Post('login')
   @HttpCode(200)
-  login(@Body() body: unknown) {
+  async login(@Body() body: unknown, @Res({ passthrough: true }) res: CookieResponse) {
     const b = parse(Login, body);
-    return this.auth.login(b.email, b.password, b.totp);
+    return this.cookie(res, await this.auth.login(b.email, b.password, b.totp));
   }
 
   @Public()
   @Post('refresh')
   @HttpCode(200)
-  refresh(@Body() body: unknown, @Headers(DEVICE_TOKEN_HEADER) device?: string) {
-    return this.auth.refresh(parse(Refresh, body).refreshToken, device);
+  /** Cookie-authenticated: needs the `X-Requested-With` header (CSRF) besides SameSite=Strict. */
+  async refresh(
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Res({ passthrough: true }) res: CookieResponse,
+  ) {
+    const token = refreshTokenFrom(headers, STAFF_REFRESH_COOKIE);
+    return this.cookie(res, await this.auth.refresh(token, headers[DEVICE_TOKEN_HEADER]));
   }
 
   /** Staff PIN login (spec §7.7, §13.2): needs `X-Device-Token` of a registered, non-revoked store device. */
   @Public()
   @Post('pin-login')
   @HttpCode(200)
-  pinLogin(@Body() body: unknown, @Headers(DEVICE_TOKEN_HEADER) device?: string) {
+  async pinLogin(
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: CookieResponse,
+    @Headers(DEVICE_TOKEN_HEADER) device?: string,
+  ) {
     const b = parse(PinLogin, body);
-    return this.auth.pinLogin(device, 'userId' in b ? { userId: b.userId } : { email: b.email }, b.pin);
+    const who = 'userId' in b ? { userId: b.userId } : { email: b.email };
+    return this.cookie(res, await this.auth.pinLogin(device, who, b.pin));
   }
 
   /** The staff picker on the till: who can sign in with a PIN on this device. */
@@ -78,8 +110,15 @@ export class AuthController {
   @Public()
   @Post('logout')
   @HttpCode(204)
-  async logout(@Body() body: unknown) {
-    await this.auth.logout(parse(Refresh, body).refreshToken);
+  /** Revokes the cookie's refresh token and clears the cookie. Needs the CSRF header, like refresh. */
+  async logout(
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Res({ passthrough: true }) res: CookieResponse,
+  ) {
+    assertCsrfHeader(headers[CSRF_HEADER]);
+    const token = readCookie(headers.cookie, STAFF_REFRESH_COOKIE.name);
+    if (token) await this.auth.logout(token);
+    clearRefreshCookie(res, STAFF_REFRESH_COOKIE, this.env);
   }
 
   @AllowMfaPending()
@@ -122,9 +161,9 @@ export class AuthController {
   @AllowMfaPending()
   @Post('mfa/confirm')
   @HttpCode(200)
-  confirm(@Body() body: unknown) {
+  async confirm(@Body() body: unknown, @Res({ passthrough: true }) res: CookieResponse) {
     const a = RequestContext.actor();
     if (a.type !== 'user') throw AppError.unauthorized();
-    return this.auth.confirmMfa(a.id, parse(MfaCode, body).code);
+    return this.cookie(res, await this.auth.confirmMfa(a.id, parse(MfaCode, body).code));
   }
 }

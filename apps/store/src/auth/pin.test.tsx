@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { baseRoutes, ME, mockApi, problem, renderApp, TILL, TOKENS } from '../test/utils.js';
@@ -80,32 +80,9 @@ describe('Staff PIN sign-in on the till (spec §7.7)', () => {
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
     await screen.findByText(/Staff: Asha Staff/);
 
-    // On slow runners a late re-render after sign-in can close the menu, so retry open → click → dialog.
-    let dialog: HTMLElement | null = null;
-    for (let i = 0; i < 5 && !dialog; i++) {
-      await user.click(screen.getByRole('button', { name: 'Account' }));
-      const item = await screen
-        .findByRole('menuitem', { name: 'Set my PIN' }, { timeout: 1500 })
-        .catch(() => null);
-      if (!item) continue;
-      fireEvent.click(item); // direct click: on slow runners the menu transition can swallow pointer clicks
-      dialog = await screen
-        .findByRole('dialog', { name: 'Set my till PIN' }, { timeout: 2000 })
-        .catch(() => null);
-    }
-    if (!dialog) {
-      const all = screen.queryAllByRole('dialog', { hidden: true });
-      const items = screen.queryAllByRole('menuitem', { hidden: true }).map((e) => e.textContent);
-      throw new Error(
-        `the Set my till PIN dialog never opened; dialogs=${JSON.stringify(
-          all.map((d) => [
-            d.getAttribute('aria-labelledby'),
-            d.textContent?.slice(0, 60),
-            d.closest('[style*="display: none"]') !== null,
-          ]),
-        )}; menuitems=${JSON.stringify(items)}; body=${document.body.innerHTML.length}`,
-      );
-    }
+    await user.click(screen.getByRole('button', { name: 'Account' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Set my PIN' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Set my till PIN' });
     await user.type(within(dialog).getByLabelText('Current password'), 'secret-pass');
     await user.type(within(dialog).getByLabelText('New PIN'), '482915');
     await user.type(within(dialog).getByLabelText('Repeat the PIN'), '482916');

@@ -47,7 +47,7 @@ const ROUTES: Route[] = [
   },
   {
     method: 'POST',
-    path: /^\/auth\/refresh$/,
+    path: /^\/(auth|commerce\/auth)\/refresh$/,
     rules: [{ name: 'refresh-ip', limit: 30, windowMs: MIN, by: ip }],
   },
   {

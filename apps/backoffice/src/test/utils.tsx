@@ -72,15 +72,29 @@ export const ME = {
 
 export const TOKENS = {
   accessToken: 'access-1',
-  refreshToken: 'refresh-token-000000000001',
   expiresIn: 900,
   mfaEnrolmentRequired: false,
 };
 
-/** Render the whole app at `path`. Pass `signedIn` to start with a refresh token (session resume). */
+/**
+ * Without a session the browser has no refresh cookie to send, so the API answers `/auth/refresh` with 401. Tests
+ * that start signed out use this fetch, so a mocked `POST /auth/refresh` route does not sign them in.
+ */
+export const noSessionCookieFetch: typeof fetch = (input, init) =>
+  String(input).endsWith('/auth/refresh')
+    ? Promise.resolve(problem(401, 'TOKEN_INVALID'))
+    : globalThis.fetch(input, init);
+
+/**
+ * Render the whole app at `path`. `signedIn`: the browser holds a refresh cookie, so the app resumes the session
+ * through the mocked `POST /auth/refresh`; otherwise it starts signed out.
+ */
 export function renderApp(path = '/', opts: { signedIn?: boolean } = {}) {
-  const tokens = new MemoryTokenStore(null, opts.signedIn ? 'refresh-token-000000000000' : null);
-  const client = new ApiClient({ tokens });
+  const tokens = new MemoryTokenStore();
+  const client = new ApiClient({
+    tokens,
+    ...(opts.signedIn ? {} : { fetch: noSessionCookieFetch }),
+  });
   const queryClient = createQueryClient();
   const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
   const utils = render(<App client={client} queryClient={queryClient} router={router} />);
@@ -90,7 +104,7 @@ export function renderApp(path = '/', opts: { signedIn?: boolean } = {}) {
 /** Render a component with Mantine, React Query and an API client (no router, no auth). */
 export function renderWithProviders(
   ui: ReactNode,
-  client = new ApiClient({ tokens: new MemoryTokenStore('t', 'r') }),
+  client = new ApiClient({ tokens: new MemoryTokenStore('t') }),
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(

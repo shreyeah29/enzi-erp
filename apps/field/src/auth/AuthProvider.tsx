@@ -67,15 +67,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [client, signOutLocally],
   );
 
-  // Resume a session when the app opens again (refresh token in localStorage, see tokens.ts).
+  // Resume a session after a reload or app start: the httpOnly refresh cookie (if any) gives a new access token.
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      if (!client.tokens.getRefreshToken()) {
-        if (!cancelled) setStatus('anonymous');
-        return;
-      }
-      const ok = await client.refresh();
+      const ok = await client.refresh({ quiet: true });
       if (cancelled) return;
       if (!ok) {
         setStatus('anonymous');
@@ -110,13 +106,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
-    const rt = client.tokens.getRefreshToken();
-    if (rt) {
-      try {
-        await api.auth.logout(rt);
-      } catch {
-        // The local session ends regardless; the token expires server-side.
-      }
+    try {
+      await api.auth.logout(); // revokes the token and clears the httpOnly cookie
+    } catch {
+      // The local session ends regardless; the token expires server-side.
     }
     signOutLocally(null);
   }, [api, client, signOutLocally]);

@@ -24,7 +24,9 @@ describe('Field sign-in', () => {
 
     expect(await screen.findByText('My inspections')).toBeTruthy();
     expect(calls.filter((c) => c.path === '/auth/login')).toHaveLength(2);
-    expect(tokens.getRefreshToken()).toBe(TOKENS.refreshToken);
+    expect(tokens.getAccessToken()).toBe(TOKENS.accessToken);
+    // Tokens stay out of web storage: the refresh token is an httpOnly cookie (SECURITY_REVIEW M2).
+    expect(Object.keys(localStorage)).toEqual([]);
     // Bottom navigation shows only what the role may use (no production updates for a QC inspector).
     expect(screen.queryByRole('link', { name: /Production/ })).toBeNull();
     expect(screen.getByRole('link', { name: /Claims/ })).toBeTruthy();

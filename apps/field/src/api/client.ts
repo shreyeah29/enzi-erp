@@ -2,6 +2,12 @@ import { Problem } from '@enzi/contracts';
 import type { ZodType } from 'zod';
 import type { TokenPair, TokenStore } from './tokens.js';
 
+/**
+ * Sent on every call. `/auth/refresh` and `/auth/logout` authenticate by the httpOnly refresh cookie and refuse a
+ * request without it (CSRF defence on top of SameSite=Strict, SECURITY_REVIEW M2).
+ */
+export const CSRF_HEADERS = { 'X-Requested-With': 'XMLHttpRequest' } as const;
+
 /** A failed API call, carrying the RFC 7807 problem the API returned (spec §7.5). */
 export class ApiError extends Error {
   readonly status: number;
@@ -144,7 +150,7 @@ export class ApiClient {
   async request<T>(method: string, path: string, o: RequestOptions<T> = {}): Promise<T> {
     const auth = o.auth ?? true;
     let { res, token } = await this.send(method, path, o, auth);
-    if (res.status === 401 && auth && !NO_REFRESH_PATHS.includes(path) && this.tokens.getRefreshToken()) {
+    if (res.status === 401 && auth && token && !NO_REFRESH_PATHS.includes(path)) {
       // Another request may already have refreshed while this one was in flight: then just retry.
       const current = this.tokens.getAccessToken();
       const ok = current && current !== token ? true : await this.refresh();
@@ -154,32 +160,31 @@ export class ApiClient {
   }
 
   /**
-   * Exchange the refresh token for a new pair. Concurrent callers share one request (single flight), because
-   * refresh tokens rotate and reusing one revokes the whole chain.
+   * Get a new access token from the httpOnly refresh cookie (the browser sends it; this code never sees it).
+   * Concurrent callers share one request (single flight), because refresh tokens rotate and reusing one revokes the
+   * whole chain. `quiet`: resuming on app start, where "no session" is normal and is not reported as an expiry.
    */
-  refresh(): Promise<boolean> {
+  refresh(opts: { quiet?: boolean } = {}): Promise<boolean> {
     if (!this.refreshing) {
-      this.refreshing = this.doRefresh().finally(() => {
+      this.refreshing = this.doRefresh(opts.quiet ?? false).finally(() => {
         this.refreshing = null;
       });
     }
     return this.refreshing;
   }
 
-  private async doRefresh(): Promise<boolean> {
-    const refreshToken = this.tokens.getRefreshToken();
-    if (!refreshToken) return false;
+  private async doRefresh(quiet: boolean): Promise<boolean> {
     try {
-      const { res } = await this.send('POST', '/auth/refresh', { body: { refreshToken } }, false);
+      const { res } = await this.send('POST', '/auth/refresh', {}, false);
       if (!res.ok) throw await this.toError(res);
       const pair = (await res.json()) as TokenPair;
-      this.tokens.set(pair);
+      this.tokens.set({ accessToken: pair.accessToken });
       return true;
     } catch (e) {
-      // A network failure keeps the tokens so the user can retry; a rejected token ends the session.
+      // A network failure keeps the access token so the user can retry; a rejected cookie ends the session.
       if (e instanceof ApiError && e.code !== 'NETWORK_ERROR') {
         this.tokens.clear();
-        this.emit('session_expired');
+        if (!quiet) this.emit('session_expired');
       }
       return false;
     }
@@ -209,14 +214,18 @@ export class ApiClient {
     o: RequestOptions<unknown>,
     auth: boolean,
   ): Promise<{ res: Response; token: string | null }> {
-    const headers: Record<string, string> = { Accept: 'application/json, application/problem+json' };
+    const headers: Record<string, string> = {
+      Accept: 'application/json, application/problem+json',
+      ...CSRF_HEADERS,
+    };
     if (o.body !== undefined) headers['Content-Type'] = 'application/json';
     if (o.ifMatch !== undefined) headers['If-Match'] = String(o.ifMatch);
     if (o.idempotencyKey) headers['Idempotency-Key'] = o.idempotencyKey;
     const token = auth ? this.tokens.getAccessToken() : null;
     if (token) headers.Authorization = `Bearer ${token}`;
     Object.assign(headers, o.headers);
-    const init: RequestInit = { method, headers };
+    // same-origin: the refresh cookie is sent to our own API (dev proxy or the same host) and nowhere else.
+    const init: RequestInit = { method, headers, credentials: 'same-origin' };
     if (o.body !== undefined) init.body = JSON.stringify(o.body);
     if (o.signal) init.signal = o.signal;
     const doFetch = this.opts.fetch ?? globalThis.fetch;

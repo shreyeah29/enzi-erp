@@ -2,13 +2,14 @@ import './styles.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, createQueryClient } from './App.js';
-import { browserTokenStore, CommerceClient } from './api/client.js';
+import { CommerceClient, forgetStoredCustomerToken, MemoryTokenStore } from './api/client.js';
 import { createAppRouter } from './router.js';
 
 const root = document.getElementById('root');
 if (!root) throw new Error('#root missing');
 
-const client = new CommerceClient({ tokens: browserTokenStore });
+forgetStoredCustomerToken();
+const client = new CommerceClient({ tokens: new MemoryTokenStore() });
 
 createRoot(root).render(
   <StrictMode>

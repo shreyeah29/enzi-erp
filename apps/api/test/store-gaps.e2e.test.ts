@@ -13,6 +13,7 @@ import {
   register,
   sellableStyle,
 } from './support/pos.js';
+import { cookieAuth, refreshCookie } from './support/session-cookie.js';
 
 /**
  * ENZI Store gaps: staff PIN login on registered devices (§7.7, §13.2), held carts, the Store Manager's void decision
@@ -139,12 +140,9 @@ describe('PIN login on registered devices', () => {
       .expect(201);
     expect(c.body.createdBy).toBe(w.staff.id);
     // Refresh needs the same device.
-    await api().post('/api/v1/auth/refresh').send({ refreshToken: r.body.refreshToken }).expect(401);
-    const ref = await api()
-      .post('/api/v1/auth/refresh')
-      .set(w.device)
-      .send({ refreshToken: r.body.refreshToken })
-      .expect(200);
+    const rt = refreshCookie(r)!;
+    await api().post('/api/v1/auth/refresh').set(cookieAuth(rt)).expect(401);
+    const ref = await api().post('/api/v1/auth/refresh').set(cookieAuth(rt)).set(w.device).expect(200);
     const t = await h.db.one<{ device_id: string | null }>(
       `SELECT device_id FROM iam.refresh_token WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1`,
       [w.staff.id],
@@ -176,7 +174,7 @@ describe('PIN login on registered devices', () => {
     await api()
       .post('/api/v1/auth/refresh')
       .set('X-Device-Token', dev.deviceToken)
-      .send({ refreshToken: r.body.refreshToken })
+      .set(cookieAuth(refreshCookie(r)!))
       .expect(401);
   });
 

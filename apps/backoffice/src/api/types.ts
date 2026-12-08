@@ -8,7 +8,6 @@ import { z } from 'zod';
 
 export const TokenPairSchema = z.object({
   accessToken: z.string(),
-  refreshToken: z.string(),
   expiresIn: z.number(),
   mfaEnrolmentRequired: z.boolean().optional().default(false),
 });
