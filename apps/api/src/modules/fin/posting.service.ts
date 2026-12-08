@@ -70,6 +70,8 @@ const PARKABLE = new Set([
   'FX_RATE_MISSING',
   'FIN_TAX_REGISTRATION_MISSING',
   'TAX_RULE_MISSING',
+  // The journal this one releases (e.g. the online order's advance) has not posted yet.
+  'FIN_SOURCE_NOT_POSTED',
 ]);
 
 /**
@@ -230,7 +232,9 @@ export class PostingService {
         ...built,
         date: postingDate ?? built.date,
         sourceEventId: e.id,
-        postingKey: `event:${e.id}`,
+        // One journal per event, unless the mapper keys it to a document that several events carry (one OMS
+        // cancellation publishes one event per line).
+        postingKey: built.postingKey ?? `event:${e.id}`,
       };
       const j = await this.post(e.eventType, input);
       await this.db.query(

@@ -1,4 +1,5 @@
 import { Inject, Module, type OnModuleInit } from '@nestjs/common';
+import { ReencryptService } from '../../platform/iam/reencrypt.service.js';
 import { Scheduler } from '../../platform/jobs/scheduler.js';
 import { EventBus, type OutboxEvent } from '../../platform/outbox/event-bus.js';
 import { ApprovalService } from '../../platform/wf/approval.service.js';
@@ -32,6 +33,7 @@ function eventLines(p: Record<string, unknown>): { poLineId: string; qty: string
 export class SrcModule implements OnModuleInit {
   constructor(
     @Inject(Scheduler) private readonly scheduler: Scheduler,
+    @Inject(ReencryptService) private readonly reencrypt: ReencryptService,
     @Inject(EventBus) private readonly bus: EventBus,
     @Inject(ApprovalService) private readonly approvals: ApprovalService,
     @Inject(SupplierService) private readonly suppliers: SupplierService,
@@ -42,6 +44,12 @@ export class SrcModule implements OnModuleInit {
   ) {}
 
   onModuleInit() {
+    // §13.3 key rotation: supplier bank details (plt.reencrypt).
+    this.reencrypt.register({
+      table: 'src.supplier_bank_account',
+      columns: ['account_no_enc', 'iban_enc'],
+      storage: 'text',
+    });
     // PO lines record the style's released tech pack (spec §4.4); DEV owns tech packs.
     this.pos.registerTechPackResolver(async (styleColourId) => {
       const sc = await this.styles.styleColour(styleColourId);

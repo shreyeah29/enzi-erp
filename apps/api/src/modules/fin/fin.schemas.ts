@@ -251,6 +251,12 @@ export const TaxDocumentListQuery = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });
 
+/** §8.2 FIN `tax/gstr1-export?period=`: one GSTIN, one calendar month (YYYY-MM). */
+export const Gstr1ExportIn = z.object({
+  taxRegistrationId: z.uuid(),
+  period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Period must be YYYY-MM'),
+});
+
 export const GstRecordQuery = z.object({
   legalEntityId: z.uuid().optional(),
   status: z.enum(['pending', 'generated', 'cancelled', 'failed']).optional(),

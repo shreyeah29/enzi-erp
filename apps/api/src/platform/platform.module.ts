@@ -9,6 +9,7 @@ import { LocalDiskStorage, OBJECT_STORAGE } from './doc/storage.js';
 import { AccessService } from './iam/access.service.js';
 import { AuthController } from './iam/auth.controller.js';
 import { AuthService } from './iam/auth.service.js';
+import { ReencryptService } from './iam/reencrypt.service.js';
 import { UsersController } from './iam/users.controller.js';
 import { UsersService } from './iam/users.service.js';
 import { IntegrationController } from './intg/intg.controller.js';
@@ -41,6 +42,7 @@ const services = [
   Scheduler,
   FilesService,
   MessagingService,
+  ReencryptService,
 ];
 
 /** PLT (spec §4.1): org, iam, wf, doc, msg, intg, audit. Global so every business module can inject it. */
@@ -80,6 +82,7 @@ export class PlatformModule implements OnModuleInit {
     @Inject(MessagingService) private readonly messaging: MessagingService,
     @Inject(ApprovalService) private readonly approvals: ApprovalService,
     @Inject(FilesService) private readonly files: FilesService,
+    @Inject(ReencryptService) private readonly reencrypt: ReencryptService,
   ) {}
 
   onModuleInit() {
@@ -102,6 +105,14 @@ export class PlatformModule implements OnModuleInit {
       code: 'plt.retention_purge',
       dailyAt: '03:00',
       run: async () => ({ purged: await this.files.purgeExpired() }),
+    });
+    // §13.3 key rotation: RESTRICTED values still under a retired key (or legacy v1) move to the current key.
+    // Modules register their own columns; the platform registers the MFA secret. [ASM] Nightly, after the purge.
+    this.reencrypt.register({ table: 'iam."user"', columns: ['mfa_secret'], storage: 'text' });
+    this.scheduler.register({
+      code: 'plt.reencrypt',
+      dailyAt: '03:30',
+      run: async () => ({ ...(await this.reencrypt.run()) }),
     });
   }
 }

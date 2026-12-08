@@ -20,6 +20,11 @@ export const TAX_DOC_SUBJECT = 'tax.tax_document';
 /** Number series for tax documents FIN raises itself (POS numbers its own invoices and credit notes, §10.9). */
 export const ECOM_INVOICE = 'ECOM_INVOICE';
 export const TRANSFER_INVOICE = 'TRANSFER_INVOICE';
+/** Stock movement sources FIN values COGS from (INV / WMS source types, read through rpt.fin_stock_cost). */
+const POS_SALE_SOURCE = 'pos.sale';
+const FULFILMENT_STOCK_SOURCE = 'oms.fulfilment';
+const RECEIPT_STOCK_SOURCE = 'wms.inbound_receipt';
+const RETURN_STOCK_SOURCE = 'rtn.return';
 
 type Num = Decimal | string | number;
 const D = (v: Num | null | undefined) => Decimal.of(v ?? 0);
@@ -301,6 +306,27 @@ export class TaxDocumentService {
     return { doc, totals };
   }
 
+  /**
+   * Net value of the stock movements recorded for source documents (negative = goods out), as INV valued them
+   * (weighted average at the time of the movement, [ASM OD-45]). COGS and its reversal post at exactly this value.
+   */
+  async stockValue(sources: { type: string; id: string }[], movementTypes?: string[]): Promise<Decimal> {
+    if (!sources.length) return Decimal.ZERO;
+    const r = await this.db.one<{ v: string }>(
+      `SELECT coalesce(sum(value), 0)::text AS v FROM rpt.fin_stock_cost
+       WHERE (source_type, source_id) IN (SELECT * FROM unnest($1::text[], $2::uuid[]))
+         AND ($3::text[] IS NULL OR movement_type = ANY($3::text[]))`,
+      [sources.map((x) => x.type), sources.map((x) => x.id), movementTypes ?? null],
+    );
+    return D(r?.v);
+  }
+
+  /** COGS for goods out (Dr COGS, Cr inventory): the absolute value of the outbound movements. */
+  private async cogsAmounts(source: { type: string; id: string }, movementType: string) {
+    const v = (await this.stockValue([source], [movementType])).neg();
+    return { cogs: v.toFixed(4), inventory: v.toFixed(4) };
+  }
+
   private gstAmounts(t: TaxTotals) {
     return {
       output_cgst: t.cgst.toFixed(4),
@@ -348,6 +374,8 @@ export class TaxDocumentService {
       revenue: totals.taxable.toFixed(4),
       ...this.gstAmounts(totals),
       cash_rounding: rounding.toFixed(4),
+      // §6.7 / §5.10.4: Dr COGS, Cr inventory at the value of the `sale` movements.
+      ...(await this.cogsAmounts({ type: POS_SALE_SOURCE, id: p.saleId }, 'sale')),
     };
     let tendered = Decimal.ZERO;
     for (const t of p.tenders ?? []) {
@@ -422,6 +450,9 @@ export class TaxDocumentService {
     });
     const refund = D(p.refundToStoreCredit);
     const points = Decimal.sum(p.lines.map((l) => D(l.pointsAllocatedValue).abs()));
+    // §5.10.4 "COGS reversal": the returned goods are back on stock (damaged ones too, in damaged status) at the value
+    // of the `sale_return` movements: Dr inventory, Cr COGS.
+    const restocked = await this.stockValue([{ type: POS_SALE_SOURCE, id: p.saleId }], ['sale_return']);
     return {
       legalEntityId: p.legalEntityId,
       date: p.businessDate,
@@ -431,6 +462,8 @@ export class TaxDocumentService {
         store_credit_liability: refund.toFixed(4),
         points_liability: points.toFixed(4),
         exchange_clearing: totals.gross.sub(refund).sub(points).toFixed(4),
+        inventory: restocked.toFixed(4),
+        cogs: restocked.toFixed(4),
       },
       dimensions: { locationId: p.locationId, channel: 'store', customerId: p.customerId },
       sourceType: TAX_DOC_SUBJECT,
@@ -604,11 +637,126 @@ export class TaxDocumentService {
         revenue: totals.taxable.sub(shippingTaxable).toFixed(4),
         shipping_income: shippingTaxable.toFixed(4),
         ...this.gstAmounts(totals),
+        // §6.8: Dr COGS, Cr inventory at the value of the fulfilment's `online_dispatch` movements.
+        ...(await this.cogsAmounts({ type: FULFILMENT_STOCK_SOURCE, id: p.fulfilmentId }, 'online_dispatch')),
       },
       dimensions: { locationId: loc.id, channel: 'online', customerId: p.customerId },
       sourceType: TAX_DOC_SUBJECT,
       sourceId: doc.id,
       narration: `Online invoice ${doc.doc_no} (${p.orderNo} / ${p.fulfilmentNo})`,
+    };
+  }
+
+  /**
+   * `om.order_line.cancelled` with a refund: the refunded part of the advance is released (§6.8). Store credit
+   * (OD-09 default): Dr customer advance, Cr store credit liability; a refund to the original method: Cr gateway
+   * clearing. OMS publishes one event per cancelled line, each carrying the whole cancellation's refund, so the journal
+   * is keyed to the cancellation and posts once. Posted in the entity that booked the advance.
+   */
+  async fromOrderCancelled(e: OutboxEvent): Promise<PostingInput | null> {
+    const p = e.payload as {
+      orderId: string;
+      orderNo?: string;
+      customerId?: string | null;
+      cancellationId?: string;
+      refund?: { method?: string | null; amount?: string | null };
+    };
+    const method = p.refund?.method;
+    const amount = D(p.refund?.amount);
+    if (!p.cancellationId || !method || !amount.gt(0)) return null;
+    const advance = await this.db.one<{ legal_entity_id: string; currency: string }>(
+      `SELECT legal_entity_id, currency FROM fin.journal_entry
+       WHERE event_type = 'om.order.paid' AND source_type = 'om.online_order' AND source_id = $1 AND kind = 'auto'
+       ORDER BY created_at LIMIT 1`,
+      [p.orderId],
+    );
+    if (!advance) {
+      const parked = await this.db.one(
+        `SELECT 1 FROM fin.unposted_event WHERE event_type = 'om.order.paid' AND status = 'pending'
+           AND payload->'event'->>'aggregateId' = $1`,
+        [p.orderId],
+      );
+      if (parked)
+        throw AppError.rule('FIN_SOURCE_NOT_POSTED', 'The order advance has not posted yet', {
+          orderId: p.orderId,
+        });
+      return null; // no advance was booked for this order: nothing to release
+    }
+    const order = await this.db.one<{ currency: string }>(
+      `SELECT currency FROM rpt.fin_online_order WHERE id = $1`,
+      [p.orderId],
+    );
+    const credit = method === 'store_credit' ? 'store_credit_liability' : 'gateway_clearing';
+    return {
+      legalEntityId: advance.legal_entity_id,
+      date: istDate(e.occurredAt),
+      currency: order?.currency ?? advance.currency,
+      amounts: { customer_advance: amount.toFixed(4), [credit]: amount.toFixed(4) },
+      dimensions: { channel: 'online', customerId: p.customerId ?? null },
+      sourceType: 'om.cancellation',
+      sourceId: p.cancellationId,
+      postingKey: `om.cancellation:${p.cancellationId}`,
+      narration: `Online order ${p.orderNo ?? p.orderId} cancellation refund (${method})`,
+    };
+  }
+
+  /**
+   * `rtn.return.completed` for an online return (§5.10.4 "COGS reversal"): the goods restocked after inspection go
+   * back to inventory at the value INV recorded: the return receipt's `sale_return` movements less the rejected units
+   * sent back to the customer (`return_inspection` out). Dr inventory, Cr COGS, once per return. Store returns are
+   * reversed from `pos.return.completed`.
+   */
+  async fromOnlineReturn(e: OutboxEvent): Promise<PostingInput | null> {
+    const p = e.payload as { returnId?: string; channel?: string; customerId?: string | null };
+    if (p.channel !== 'online' || !p.returnId) return null;
+    const r = await this.db.one<{
+      id: string;
+      return_no: string;
+      location_id: string | null;
+      receipt_id: string | null;
+    }>(`SELECT id, return_no, location_id, receipt_id FROM rpt.fin_return WHERE id = $1`, [p.returnId]);
+    if (!r?.receipt_id || !r.location_id) return null;
+    const restocked = await this.stockValue([
+      { type: RECEIPT_STOCK_SOURCE, id: r.receipt_id },
+      { type: RETURN_STOCK_SOURCE, id: r.id },
+    ]);
+    if (restocked.isZero()) return null;
+    const loc = await this.org.location(r.location_id);
+    return {
+      legalEntityId: loc.legalEntityId,
+      date: istDate(e.occurredAt),
+      amounts: { inventory: restocked.toFixed(4), cogs: restocked.toFixed(4) },
+      dimensions: { locationId: loc.id, channel: 'online', customerId: p.customerId ?? null },
+      sourceType: RETURN_STOCK_SOURCE,
+      sourceId: r.id,
+      postingKey: `rtn.return:${r.id}:cogs`,
+      narration: `Online return ${r.return_no} restocked`,
+    };
+  }
+
+  /** `om.fulfilment.rto_received`: the parcel is back on stock (`rto_receipt`): Dr inventory, Cr COGS. */
+  async fromRto(e: OutboxEvent): Promise<PostingInput | null> {
+    const p = e.payload as {
+      fulfilmentId: string;
+      fulfilmentNo?: string;
+      orderNo?: string;
+      customerId?: string | null;
+      locationId: string;
+      receiptId?: string;
+      businessDate?: string;
+    };
+    if (!p.receiptId) return null;
+    const restocked = await this.stockValue([{ type: RECEIPT_STOCK_SOURCE, id: p.receiptId }]);
+    if (restocked.isZero()) return null;
+    const loc = await this.org.location(p.locationId);
+    return {
+      legalEntityId: loc.legalEntityId,
+      date: p.businessDate ?? istDate(e.occurredAt),
+      amounts: { inventory: restocked.toFixed(4), cogs: restocked.toFixed(4) },
+      dimensions: { locationId: loc.id, channel: 'online', customerId: p.customerId ?? null },
+      sourceType: 'om.fulfilment',
+      sourceId: p.fulfilmentId,
+      narration: `RTO ${p.orderNo ?? ''} / ${p.fulfilmentNo ?? p.fulfilmentId} back on stock`,
     };
   }
 

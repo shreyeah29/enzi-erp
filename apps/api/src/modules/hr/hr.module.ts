@@ -1,4 +1,5 @@
 import { Inject, Module, type OnModuleInit } from '@nestjs/common';
+import { ReencryptService } from '../../platform/iam/reencrypt.service.js';
 import { Scheduler } from '../../platform/jobs/scheduler.js';
 import { ApprovalService } from '../../platform/wf/approval.service.js';
 import { CtlModule, ExceptionService } from '../ctl/index.js';
@@ -43,9 +44,22 @@ export class HrModule implements OnModuleInit {
     @Inject(AttendanceService) private readonly attendance: AttendanceService,
     @Inject(ExceptionService) private readonly exceptions: ExceptionService,
     @Inject(Scheduler) private readonly scheduler: Scheduler,
+    @Inject(ReencryptService) private readonly reencrypt: ReencryptService,
   ) {}
 
   onModuleInit() {
+    // §13.3 key rotation: compensation, bank details and payroll results (plt.reencrypt).
+    this.reencrypt.register({ table: 'hr.compensation', columns: ['amount_enc'], storage: 'bytea' });
+    this.reencrypt.register({
+      table: 'hr.employee_bank',
+      columns: ['account_no_enc', 'ifsc_swift_enc'],
+      storage: 'bytea',
+    });
+    this.reencrypt.register({
+      table: 'hr.payroll_result',
+      columns: ['gross_enc', 'net_enc', 'employer_cost_enc'],
+      storage: 'bytea',
+    });
     // CTL escalation also notifies the exception owner's line manager (reporting lines live in HR).
     this.exceptions.registerManagerResolver((userId) => this.employees.managerOf(userId));
     this.scheduler.register({

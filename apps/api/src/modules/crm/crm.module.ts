@@ -1,4 +1,5 @@
 import { Inject, Module, type OnModuleInit } from '@nestjs/common';
+import { ReencryptService } from '../../platform/iam/reencrypt.service.js';
 import { Scheduler } from '../../platform/jobs/scheduler.js';
 import { MessagingService } from '../../platform/msg/messaging.service.js';
 import { EventBus, type OutboxEvent } from '../../platform/outbox/event-bus.js';
@@ -27,6 +28,7 @@ const amountOf = (p: P): string | undefined =>
 export class CrmModule implements OnModuleInit {
   constructor(
     @Inject(Scheduler) private readonly scheduler: Scheduler,
+    @Inject(ReencryptService) private readonly reencrypt: ReencryptService,
     @Inject(EventBus) private readonly bus: EventBus,
     @Inject(ApprovalService) private readonly approvals: ApprovalService,
     @Inject(MessagingService) private readonly messaging: MessagingService,
@@ -36,6 +38,13 @@ export class CrmModule implements OnModuleInit {
   ) {}
 
   onModuleInit() {
+    // §13.3 key rotation: customer PII (plt.reencrypt).
+    this.reencrypt.register({
+      table: 'crm.customer',
+      columns: ['phone_enc', 'first_name_enc', 'last_name_enc', 'email_enc', 'birth_date_enc'],
+      storage: 'bytea',
+    });
+    this.reencrypt.register({ table: 'crm.customer_address', columns: ['address_enc'], storage: 'bytea' });
     this.messaging.registerConsentChecker((customerId, channel) =>
       this.customers.hasMarketingConsent(customerId, channel),
     );

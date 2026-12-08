@@ -9,6 +9,7 @@ import { FinController } from './fin.controller.js';
 import { FinTaxController } from './fin-tax.controller.js';
 import { GstComplianceService } from './gst-compliance.service.js';
 import { GST_PROVIDER, SandboxGstProvider } from './gst-provider.port.js';
+import { Gstr1Service } from './gstr1.service.js';
 import { IntercompanyService } from './intercompany.service.js';
 import { JOURNAL_SUBJECT, LedgerService } from './ledger.service.js';
 import { PaymentRunService, RUN_SUBJECT } from './payment-run.service.js';
@@ -63,6 +64,7 @@ interface ExpenseClaimApproved {
     GstComplianceService,
     SettlementService,
     AccountingExportService,
+    Gstr1Service,
     // [ASM OD-30] No GST provider is chosen: the sandbox adapter generates fake IRNs and e-way bill numbers.
     { provide: GST_PROVIDER, useFactory: () => new SandboxGstProvider() },
   ],
@@ -134,6 +136,10 @@ export class FinModule implements OnModuleInit {
     this.posting.subscribe('om.order.paid', (e) => this.taxDocs.fromOrderPaid(e));
     this.posting.subscribe('om.fulfilment.shipped', (e) => this.taxDocs.fromShipment(e));
     this.posting.subscribe('inv.transfer.dispatched', (e) => this.taxDocs.fromTransfer(e));
+    // COGS reversal for online returns and RTO parcels back on stock; advance release on cancellation refunds.
+    this.posting.subscribe('rtn.return.completed', (e) => this.taxDocs.fromOnlineReturn(e));
+    this.posting.subscribe('om.fulfilment.rto_received', (e) => this.taxDocs.fromRto(e));
+    this.posting.subscribe('om.order_line.cancelled', (e) => this.taxDocs.fromOrderCancelled(e));
 
     // §6.13 step 5: after HO reconciliation, session differences post to cash over / short.
     // [ASM] Dated on the session's business date; card / UPI differences post against their clearing accounts.

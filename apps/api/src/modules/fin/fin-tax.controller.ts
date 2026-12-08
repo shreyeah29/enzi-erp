@@ -5,6 +5,7 @@ import { RequirePermission } from '../../platform/iam/permissions.decorator.js';
 import { AccountingExportService } from './accounting-export.service.js';
 import * as S from './fin.schemas.js';
 import { GstComplianceService } from './gst-compliance.service.js';
+import { Gstr1Service } from './gstr1.service.js';
 import { SettlementService } from './settlement.service.js';
 import { TaxDocumentService } from './tax-document.service.js';
 
@@ -21,7 +22,20 @@ export class FinTaxController {
     @Inject(GstComplianceService) private readonly gst: GstComplianceService,
     @Inject(SettlementService) private readonly settlements: SettlementService,
     @Inject(AccountingExportService) private readonly exports: AccountingExportService,
+    @Inject(Gstr1Service) private readonly gstr1: Gstr1Service,
   ) {}
+
+  // ---------- GSTR-1 export (§8.2 FIN `tax/gstr1-export?period=`) ----------
+  @Post('tax/gstr1-export')
+  @RequirePermission('fin.tax.manage')
+  gstr1Export(@Query() q: unknown, @Body() b: unknown) {
+    return this.gstr1.export(
+      parse(S.Gstr1ExportIn, { ...(q as object), ...((b as object | undefined) ?? {}) }),
+    );
+  }
+  @Get('tax/gst-returns') @RequirePermission('fin.tax.view') gstReturns(@Query() q: unknown) {
+    return this.gstr1.list(parse(z.object({ taxRegistrationId: z.uuid() }), q).taxRegistrationId);
+  }
 
   // ---------- tax documents and GST provider records ----------
   @Get('tax-documents') @RequirePermission('fin.tax.view') list(@Query() q: unknown) {
