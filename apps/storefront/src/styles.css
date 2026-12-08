@@ -2,7 +2,7 @@
 :root {
   --ink: #111111;
   --ink-2: #4a4a4a;
-  --muted: #7a776f;
+  --muted: #66635b; /* 4.5:1+ on paper and card (WCAG AA) */
   --paper: #f6f3ec;
   --card: #ffffff;
   --line: #e2ddd2;

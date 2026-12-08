@@ -72,8 +72,10 @@ export function endpoints(api: ApiClient) {
 
     pos: {
       registers: () => api.get<Register[]>(pos('/registers')),
-      currentSession: (registerId: string) =>
-        api.get<Session | null>(pos(`/registers/${registerId}/sessions/current`)),
+      // The API answers 200 with an empty body when no session is open (Nest sends `null` that way). React Query
+      // rejects `undefined` as query data, so "no session" is normalised to null here.
+      currentSession: async (registerId: string) =>
+        (await api.get<Session | null>(pos(`/registers/${registerId}/sessions/current`))) ?? null,
       session: (id: string) => api.get<Session>(pos(`/sessions/${id}`)),
       openSession: (registerId: string, openingFloat: string, key?: string) =>
         post<Session>(pos(`/registers/${registerId}/sessions/open`), { openingFloat }, key),
@@ -126,8 +128,10 @@ export function endpoints(api: ApiClient) {
 
       groupEnquiry: (q: { sku?: string; barcode?: string }) =>
         api.get<GroupEnquiry>(pos('/stock/group-enquiry'), { query: q }),
-      similarItems: (sku: string, location?: string) =>
-        api.get<SimilarItem[]>(pos('/similar-items'), { query: { sku, location } }),
+      // The API answers { sku, suggestions }; the till only lists the suggestions.
+      similarItems: async (sku: string, location?: string) =>
+        (await api.get<{ suggestions: SimilarItem[] }>(pos('/similar-items'), { query: { sku, location } }))
+          .suggestions,
     },
 
     crm: {

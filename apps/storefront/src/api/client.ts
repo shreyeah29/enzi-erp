@@ -72,6 +72,13 @@ export function forgetStoredCustomerToken(): void {
 /** Sent on every call: `/auth/refresh` and `/auth/logout` refuse a request without it (CSRF defence). */
 export const CSRF_HEADERS = { 'X-Requested-With': 'XMLHttpRequest' } as const;
 
+/** A fresh Idempotency-Key ([A-Za-z0-9_-], 8-100 characters, as the API checks). */
+export function newIdempotencyKey(): string {
+  return (
+    globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+  );
+}
+
 export interface ClientOptions {
   baseUrl?: string;
   tokens: TokenStore;
@@ -147,12 +154,15 @@ export class CommerceClient {
     if (!this.tokens.get() && this.tokens.expired() && !(await this.refresh()) && !this.tokens.expired())
       for (const fn of this.listeners) fn(); // the cookie was refused: the session is over
     const hadSession = !!this.tokens.get();
+    // The Commerce API requires an Idempotency-Key on every POST outside /auth (spec §7.5). One key per call, reused
+    // by the retry after a token refresh, so a replayed request is not applied twice.
+    const key = method === 'POST' && !path.startsWith('/auth/') ? newIdempotencyKey() : undefined;
     try {
-      return await this.send<T>(method, path, true, body, query);
+      return await this.send<T>(method, path, true, body, query, key);
     } catch (e) {
       if (!hadSession || !isApiError(e) || e.status !== 401 || e.code !== 'OMS_SESSION_INVALID') throw e;
       // The API refused the token: one refresh from the cookie, then retry once.
-      if (await this.refresh()) return this.send<T>(method, path, true, body, query);
+      if (await this.refresh()) return this.send<T>(method, path, true, body, query, key);
       for (const fn of this.listeners) fn();
       throw e;
     }
@@ -164,11 +174,13 @@ export class CommerceClient {
     auth: boolean,
     body?: unknown,
     query?: Record<string, string | undefined>,
+    idempotencyKey?: string,
   ): Promise<T> {
     const headers: Record<string, string> = {
       Accept: 'application/json, application/problem+json',
       ...CSRF_HEADERS,
     };
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const token = auth ? this.tokens.get() : null;
     if (token) headers.Authorization = `Bearer ${token}`;

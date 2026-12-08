@@ -129,18 +129,22 @@ describe('Stock lookup (AC-30)', () => {
           },
         ],
       },
-      'GET /store/pos/similar-items': [
-        {
-          skuId: 'x1',
-          skuCode: 'AIR-TEE-BLK-M',
-          styleName: 'Air Tee',
-          colourCode: 'BLK',
-          sizeCode: 'M',
-          basis: 'curated',
-          freeAtLocation: 3,
-          freeInGroup: 9,
-        },
-      ],
+      // The API's shape: the enquired SKU plus its suggestions.
+      'GET /store/pos/similar-items': {
+        sku: { skuId: 'k1', skuCode: 'AIR-TEE-WHT-M', sizeCode: 'M', freeAtLocation: 0, freeInGroup: 5 },
+        suggestions: [
+          {
+            skuId: 'x1',
+            skuCode: 'AIR-TEE-BLK-M',
+            styleName: 'Air Tee',
+            colourCode: 'BLK',
+            sizeCode: 'M',
+            basis: 'curated',
+            freeAtLocation: 3,
+            freeInGroup: 9,
+          },
+        ],
+      },
     });
     renderApp('/stock');
     await user.type(

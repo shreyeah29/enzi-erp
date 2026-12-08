@@ -1,0 +1,52 @@
+name: e2e
+
+# Golden-workflow browser tests (spec §15). Too slow for every PR: nightly, and on demand.
+on:
+  schedule:
+    - cron: '30 20 * * *' # 02:00 IST
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: enzi
+          POSTGRES_PASSWORD: enzi_ci_pw
+          POSTGRES_DB: enzi_e2e
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U enzi" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CI: '1'
+      E2E_DATABASE_URL: postgres://enzi:enzi_ci_pw@localhost:5432/enzi_e2e
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium (the only browser the suite uses)
+        run: pnpm --filter @enzi/e2e exec playwright install --with-deps chromium
+      - run: pnpm e2e
+      - name: Upload the report, traces and screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            e2e/.data/report
+            e2e/.data/results
+          retention-days: 14

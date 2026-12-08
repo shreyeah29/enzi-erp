@@ -86,7 +86,7 @@ export function TenderPanel({
         ) : (
           sale.lines.length > 0 &&
           isZero(sale.amountDue) && (
-            <Text fz="sm" c="green.8" fw={600}>
+            <Text fz="sm" c="green" fw={600}>
               Fully tendered.
             </Text>
           )
@@ -118,7 +118,7 @@ function PaymentList({ sale, onSale }: { sale: Sale; onSale: (s: Sale) => void }
               </Table.Td>
               <Table.Td>
                 {p.tenderType === 'cash' && !isZero(p.changeAmount) && (
-                  <Text fw={700} c="orange.8">
+                  <Text fw={700} c="orange">
                     Change due {rupees(p.changeAmount)}
                   </Text>
                 )}

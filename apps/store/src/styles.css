@@ -14,13 +14,18 @@
 }
 .tab[data-active],
 .sidetab[data-active] {
-  color: var(--mantine-color-cyan-8);
+  color: var(--mantine-color-cyan-9); /* 5.1:1 on cyan.0 (WCAG AA) */
   background: var(--mantine-color-cyan-0);
 }
 .tab:focus-visible,
 .sidetab:focus-visible {
   outline: 2px solid var(--mantine-color-cyan-6);
   outline-offset: -2px;
+}
+
+/* Toast text under a title: Mantine uses gray.6 (3.3:1 on white); gray.7 meets WCAG AA. */
+[data-mantine-color-scheme='light'] .mantine-Notification-description[data-with-title] {
+  color: var(--mantine-color-gray-7);
 }
 
 /* Thermal receipt preview (80 mm). Printing shows only the receipt. */

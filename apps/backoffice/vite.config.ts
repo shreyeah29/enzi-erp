@@ -9,10 +9,14 @@ const devWithoutCsp = {
     html.replace(/\s*<meta http-equiv="Content-Security-Policy"[^>]*>/, ''),
 };
 
+const api = process.env.API_ORIGIN ?? 'http://localhost:3000';
+
 // Dev server proxies /api to the local API so the browser sees one origin (no CORS in development).
+// `vite preview` (production build, used by the e2e suite) proxies the same way.
 export default defineConfig({
   plugins: [react(), devWithoutCsp],
-  server: { port: 5173, proxy: { '/api': process.env.API_ORIGIN ?? 'http://localhost:3000' } },
+  server: { port: 5173, proxy: { '/api': api } },
+  preview: { port: 4173, proxy: { '/api': api } },
   build: {
     rollupOptions: {
       output: {

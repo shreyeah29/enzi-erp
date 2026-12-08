@@ -60,7 +60,7 @@ export function CheckoutCard({
           </Group>
         )}
         {sale.isMemberPriced && (
-          <Text fz="sm" c="green.8">
+          <Text fz="sm" c="green">
             Member price applied ✔
           </Text>
         )}

@@ -25,7 +25,9 @@
     "build:store": "pnpm --filter @enzi/store build",
     "dev:storefront": "pnpm --filter @enzi/storefront dev",
     "build:storefront": "pnpm --filter @enzi/storefront build",
-    "build:packages": "pnpm -r --filter \"./packages/*\" run build"
+    "build:packages": "pnpm -r --filter \"./packages/*\" run build",
+    "e2e": "pnpm run build:packages && pnpm --filter @enzi/e2e e2e",
+    "e2e:install": "pnpm --filter @enzi/e2e e2e:install"
   },
   "devDependencies": {
     "@eslint/js": "^9",
