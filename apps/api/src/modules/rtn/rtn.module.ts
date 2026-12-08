@@ -50,6 +50,11 @@ export class RtnModule implements OnModuleInit {
     this.bus.subscribe('om.order_line.cancelled', 'rtn.cancellation_credit', async (e: OutboxEvent) => {
       await this.returns.onOrderCancelled(e.payload);
     });
+    // An RTO parcel back at the warehouse is refunded per policy (OD-09) on the same cancellation record; the refund
+    // travels on the RTO event (its lines are returned, not cancelled). Idempotent per OMS cancellation.
+    this.bus.subscribe('om.fulfilment.rto_received', 'rtn.rto_credit', async (e: OutboxEvent) => {
+      await this.returns.onOrderCancelled(e.payload);
+    });
     this.bus.subscribe('wms.receipt.completed', 'rtn.return_received', async (e: OutboxEvent) => {
       const id = str(e.payload.sourceId);
       if (e.payload.sourceType === 'customer_return' && id)

@@ -839,7 +839,7 @@ export class OrderService {
    * returned goods, stock is reserved like at capture (AC-35: a line that cannot be reserved is cancelled and
    * refunded per policy), and the order goes to the warehouse.
    */
-  async releaseExchangeOrder(orderId: string) {
+  async releaseExchangeOrder(orderId: string, by: { returnNo?: string; locationId?: string | null } = {}) {
     return this.db.tx(async () => {
       const o = await this.core.lockOrder(orderId);
       if (o.payment_status !== 'pending' || o.status !== 'pending_payment')
@@ -873,6 +873,28 @@ export class OrderService {
         subjectType: ORDER_SUBJECT,
         subjectId: o.id,
         after: { exchangeReleased: true, reserved: reserved.length, unavailable: failed.length },
+      });
+      // §6.9: the returned goods pay for the replacement. FIN books the value as the order's advance (from exchange
+      // clearing, which the return's credit note fed); the invoice at dispatch and any refund of an unavailable line
+      // then release it as for a gateway-paid order. Published before that refund, as at capture.
+      await this.outbox.publish('om.order.paid', ORDER_SUBJECT, o.id, {
+        orderId: o.id,
+        orderNo: o.order_no,
+        customerId: o.customer_id,
+        amount: Decimal.of(o.order_total).toFixed(2),
+        currency: o.currency,
+        method: null,
+        settlement: 'exchange',
+        exchangeReturnNo: by.returnNo ?? null,
+        // FIN posts in the entity of this location when no line was reserved.
+        locationId: reserved[0]?.fulfilment_location_id ?? by.locationId ?? null,
+        lines: reserved.map((l) => ({
+          orderLineId: l.id,
+          skuId: l.sku_id,
+          qty: l.qty,
+          lineTotal: l.line_total,
+          locationId: l.fulfilment_location_id ?? null,
+        })),
       });
       if (reserved.length)
         await this.core.notify(o, TEMPLATES.confirmed, {

@@ -18,7 +18,8 @@
  * - `rtn.store_credit.issued` / `.redeemed` / `.reversed` {customerId, accountId, entryId, amount, currency,
  *   sourceType, sourceId, balance, expiresOn?}.
  *
- * Events consumed: `pos.return.completed` (store returns), `om.order_line.cancelled` (refund.method 'store_credit'),
+ * Events consumed: `pos.return.completed` (store returns), `om.order_line.cancelled` and `om.fulfilment.rto_received`
+ * (refund.method 'store_credit', once per OMS cancellation),
  * `wms.receipt.completed` (sourceType 'customer_return').
  */
 export { RtnModule } from './rtn.module.js';

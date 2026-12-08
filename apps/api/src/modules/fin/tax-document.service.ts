@@ -13,13 +13,15 @@ import { OutboxService } from '../../platform/outbox/outbox.service.js';
 import type * as S from './fin.schemas.js';
 import { GstComplianceService } from './gst-compliance.service.js';
 import { LedgerService } from './ledger.service.js';
-import type { PostingInput } from './posting.service.js';
+import type { MappedPosting, PostingInput } from './posting.service.js';
 import { TaxConfigService } from './tax-config.service.js';
 
 export const TAX_DOC_SUBJECT = 'tax.tax_document';
 /** Number series for tax documents FIN raises itself (POS numbers its own invoices and credit notes, §10.9). */
 export const ECOM_INVOICE = 'ECOM_INVOICE';
 export const TRANSFER_INVOICE = 'TRANSFER_INVOICE';
+/** Credit notes FIN raises against online invoices (returns and RTO), gap-free per GSTIN like ECOM_INVOICE. */
+export const ECOM_CREDIT_NOTE = 'ECOM_CREDIT_NOTE';
 /** Stock movement sources FIN values COGS from (INV / WMS source types, read through rpt.fin_stock_cost). */
 const POS_SALE_SOURCE = 'pos.sale';
 const FULFILMENT_STOCK_SOURCE = 'oms.fulfilment';
@@ -135,6 +137,31 @@ interface ShippedPayload {
   fulfilmentLocationId: string;
   businessDate: string;
   lines: { orderLineId: string; skuId: string; qty: number }[];
+}
+/** An invoice line the credit note reverses (part of it: `qty` of the invoiced quantity). */
+interface CreditLine {
+  invoiceLineSourceId: string;
+  qty: number;
+  sourceLineId: string;
+}
+interface InvoiceLineRow {
+  source_line_id: string | null;
+  sku_id: string | null;
+  hsn_code: string | null;
+  qty: string;
+  taxable_value: string;
+  rate_pct: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+}
+interface InvoiceRow extends TaxDocRow {
+  location_id: string | null;
+  tax_registration_id: string;
+  place_of_supply_state: string;
+  buyer_name: string | null;
+  currency: string;
+  source_group_id: string | null;
 }
 interface TransferPayload {
   transferNo: string;
@@ -508,10 +535,15 @@ export class TaxDocumentService {
       amount: string;
       currency: string;
       lines: { locationId: string | null }[];
+      /** `exchange`: a replacement order released by RTN, paid by the returned goods (§6.9), not by the gateway. */
+      settlement?: string;
+      locationId?: string | null;
+      exchangeReturnNo?: string | null;
     };
     // The event carries the lines as they were before allocation; the fulfilment location is read back.
     const locationId =
       p.lines.find((l) => l.locationId)?.locationId ??
+      p.locationId ??
       (
         await this.db.one<{ fulfilment_location_id: string }>(
           `SELECT fulfilment_location_id FROM rpt.fin_online_order_line
@@ -521,15 +553,23 @@ export class TaxDocumentService {
       )?.fulfilment_location_id;
     if (!locationId) return null;
     const loc = await this.org.location(locationId);
+    // §6.9 exchange: the credit note of the returned units credits exchange clearing (fromOnlineReturn); the value is
+    // applied here as the replacement's payment, so it is an advance until the replacement's invoice at dispatch.
+    const exchange = p.settlement === 'exchange';
     return {
       legalEntityId: loc.legalEntityId,
       date: istDate(e.occurredAt),
       currency: p.currency,
-      amounts: { gateway_clearing: p.amount, customer_advance: p.amount },
+      amounts: {
+        [exchange ? 'exchange_clearing' : 'gateway_clearing']: p.amount,
+        customer_advance: p.amount,
+      },
       dimensions: { channel: 'online', customerId: p.customerId },
       sourceType: 'om.online_order',
       sourceId: p.orderId,
-      narration: `Online order ${p.orderNo} paid`,
+      narration: exchange
+        ? `Exchange order ${p.orderNo} paid by return ${p.exchangeReturnNo ?? ''}`.trim()
+        : `Online order ${p.orderNo} paid`,
     };
   }
 
@@ -701,13 +741,123 @@ export class TaxDocumentService {
   }
 
   /**
-   * `rtn.return.completed` for an online return (§5.10.4 "COGS reversal"): the goods restocked after inspection go
-   * back to inventory at the value INV recorded: the return receipt's `sale_return` movements less the rejected units
-   * sent back to the customer (`return_inspection` out). Dr inventory, Cr COGS, once per return. Store returns are
-   * reversed from `pos.return.completed`.
+   * The online invoice a credit note reverses. Every shipped fulfilment gets one, so until it exists (its
+   * `om.fulfilment.shipped` delivery is parked, retrying or not yet run) the credit note waits (parkable). null only
+   * when FIN deliberately raised none for the shipment (its event was ignored): nothing to reverse.
    */
-  async fromOnlineReturn(e: OutboxEvent): Promise<PostingInput | null> {
-    const p = e.payload as { returnId?: string; channel?: string; customerId?: string | null };
+  private async onlineInvoice(fulfilmentId: string): Promise<InvoiceRow | null> {
+    const inv = await this.db.one<InvoiceRow>(
+      `SELECT * FROM tax.tax_document WHERE source_type = 'om.fulfilment' AND source_id = $1 AND doc_kind = 'tax_invoice'`,
+      [fulfilmentId],
+    );
+    if (inv) return inv;
+    const ignored = await this.db.one(
+      `SELECT 1 FROM fin.unposted_event WHERE event_type = 'om.fulfilment.shipped' AND status = 'ignored'
+         AND payload->'event'->>'aggregateId' = $1`,
+      [fulfilmentId],
+    );
+    if (ignored) return null;
+    throw AppError.rule('FIN_SOURCE_NOT_POSTED', 'The online invoice has not been raised yet', {
+      fulfilmentId,
+    });
+  }
+
+  /**
+   * GST credit note against an online invoice (§6.9 "credit note (GST)", §4.12 RTO): the returned share of each
+   * invoice line (qty / invoiced qty of its taxable value and tax), same GSTIN, place of supply and rates as the
+   * invoice, numbered from the gap-free ECOM_CREDIT_NOTE series of that GSTIN. Idempotent per source document.
+   * Returns the document and, per credited line, its gross value.
+   */
+  private async onlineCreditNote(
+    inv: InvoiceRow,
+    v: { sourceType: string; sourceId: string; sourceEventId: string; date: string; lines: CreditLine[] },
+  ): Promise<{ doc: TaxDocRow; totals: TaxTotals; gross: Map<string, Decimal> }> {
+    const invLines = await this.db.query<InvoiceLineRow>(
+      `SELECT source_line_id, sku_id, hsn_code, qty, taxable_value, rate_pct, cgst, sgst, igst
+       FROM tax.tax_document_line WHERE tax_document_id = $1 AND sku_id IS NOT NULL ORDER BY line_no`,
+      [inv.id],
+    );
+    const lines: DocLine[] = [];
+    const gross = new Map<string, Decimal>();
+    for (const c of v.lines) {
+      const il = invLines.find((x) => x.source_line_id === c.invoiceLineSourceId);
+      if (!il || !(c.qty > 0)) continue;
+      const share = Decimal.min(D(c.qty), D(il.qty)).div(il.qty);
+      const taxable = money(D(il.taxable_value).mul(share));
+      const tax = money(D(il.cgst).add(il.sgst).add(il.igst).mul(share));
+      lines.push({
+        sourceLineId: c.sourceLineId,
+        skuId: il.sku_id,
+        hsnCode: il.hsn_code,
+        qty: c.qty,
+        taxable,
+        ratePct: D(il.rate_pct),
+        tax,
+      });
+      gross.set(c.sourceLineId, taxable.add(tax));
+    }
+    const existing = await this.bySource(v.sourceType, v.sourceId, 'credit_note');
+    if (existing) return { doc: existing, totals: await this.totalsOf(existing), gross };
+    if (!lines.length)
+      throw AppError.rule('FIN_CREDIT_NOTE_EMPTY', `Nothing on invoice ${inv.doc_no} to credit`, {
+        invoiceId: inv.id,
+      });
+    const gstin = await this.gstinOf(inv.tax_registration_id, `Invoice ${inv.doc_no}`);
+    const docNo = await this.numbering.next(ECOM_CREDIT_NOTE, {
+      legalEntityId: inv.legal_entity_id,
+      taxRegistrationId: gstin.id,
+      date: v.date,
+    });
+    const r = await this.issue({
+      legalEntityId: inv.legal_entity_id,
+      gstin,
+      locationId: inv.location_id,
+      docKind: 'credit_note',
+      docNo,
+      docDate: v.date,
+      supplyType: 'b2c',
+      channel: 'online',
+      buyerName: inv.buyer_name,
+      placeOfSupplyState: inv.place_of_supply_state,
+      sourceType: v.sourceType,
+      sourceId: v.sourceId,
+      // The online order, as on its invoices: order-level queries see the invoice and its credit notes together.
+      sourceGroupId: inv.source_group_id,
+      sourceEventId: v.sourceEventId,
+      originalTaxDocumentId: inv.id,
+      currency: inv.currency,
+      lines,
+    });
+    return { ...r, gross };
+  }
+
+  /**
+   * `rtn.return.completed` for an online return. RTN publishes one event per document the goods were sold on (the
+   * fulfilment), carrying the accepted (credited or exchanged) lines. Two journals:
+   * 1. The GST credit note against that fulfilment's invoice (§6.9 "RTN → FIN: credit note (GST) + journals"):
+   *    Dr sales returns + output GST; Cr store credit liability for the refund RTN issued (DQ 9.6) and Cr exchange
+   *    clearing for exchanged units, whose value pays the replacement order (see fromOrderPaid). The credit note is
+   *    keyed to the return's first line on that invoice ([ASM] one credit note per return and original invoice).
+   * 2. §5.10.4 "COGS reversal": the goods restocked after inspection go back to inventory at the value INV recorded
+   *    (the return receipt's `sale_return` movements less the rejected units sent back, `return_inspection` out):
+   *    Dr inventory, Cr COGS, once per return.
+   * Store returns are credited and reversed from `pos.return.completed`.
+   */
+  async fromOnlineReturn(e: OutboxEvent): Promise<MappedPosting> {
+    const p = e.payload as {
+      returnId?: string;
+      channel?: string;
+      customerId?: string | null;
+      originalSourceType?: string;
+      originalSourceId?: string;
+      lines?: {
+        returnLineId: string;
+        originalLineId: string | null;
+        qty: number;
+        creditAmount: string;
+        exchanged?: boolean;
+      }[];
+    };
     if (p.channel !== 'online' || !p.returnId) return null;
     const r = await this.db.one<{
       id: string;
@@ -715,27 +865,82 @@ export class TaxDocumentService {
       location_id: string | null;
       receipt_id: string | null;
     }>(`SELECT id, return_no, location_id, receipt_id FROM rpt.fin_return WHERE id = $1`, [p.returnId]);
-    if (!r?.receipt_id || !r.location_id) return null;
-    const restocked = await this.stockValue([
-      { type: RECEIPT_STOCK_SOURCE, id: r.receipt_id },
-      { type: RETURN_STOCK_SOURCE, id: r.id },
-    ]);
-    if (restocked.isZero()) return null;
-    const loc = await this.org.location(r.location_id);
-    return {
-      legalEntityId: loc.legalEntityId,
-      date: istDate(e.occurredAt),
-      amounts: { inventory: restocked.toFixed(4), cogs: restocked.toFixed(4) },
-      dimensions: { locationId: loc.id, channel: 'online', customerId: p.customerId ?? null },
-      sourceType: RETURN_STOCK_SOURCE,
-      sourceId: r.id,
-      postingKey: `rtn.return:${r.id}:cogs`,
-      narration: `Online return ${r.return_no} restocked`,
-    };
+    if (!r) return null;
+    const out: PostingInput[] = [];
+
+    const credited = (p.lines ?? []).filter((l) => l.originalLineId && l.qty > 0);
+    const inv =
+      p.originalSourceType === 'om.fulfilment' && p.originalSourceId && credited.length
+        ? await this.onlineInvoice(p.originalSourceId)
+        : null;
+    if (inv) {
+      const date = istDate(e.occurredAt);
+      const { doc, totals, gross } = await this.onlineCreditNote(inv, {
+        sourceType: 'rtn.return_line',
+        sourceId: credited[0]!.returnLineId,
+        sourceEventId: e.id,
+        date,
+        lines: credited.map((l) => ({
+          invoiceLineSourceId: l.originalLineId!,
+          qty: l.qty,
+          sourceLineId: l.returnLineId,
+        })),
+      });
+      // RTN's refund is exactly what the store-credit ledger received; paise of proration go to rounding.
+      const refund = Decimal.sum(credited.filter((l) => !l.exchanged).map((l) => D(l.creditAmount)));
+      const exchanged = Decimal.sum(
+        credited.filter((l) => l.exchanged).map((l) => gross.get(l.returnLineId) ?? Decimal.ZERO),
+      );
+      out.push({
+        legalEntityId: inv.legal_entity_id,
+        date: doc.doc_date,
+        currency: inv.currency,
+        amounts: {
+          sales_returns: totals.taxable.toFixed(4),
+          ...this.gstAmounts(totals),
+          store_credit_liability: refund.toFixed(4),
+          exchange_clearing: exchanged.toFixed(4),
+        },
+        dimensions: { locationId: inv.location_id, channel: 'online', customerId: p.customerId ?? null },
+        sourceType: TAX_DOC_SUBJECT,
+        sourceId: doc.id,
+        postingKey: `credit_note:${doc.id}`,
+        narration: `Online credit note ${doc.doc_no} (return ${r.return_no} of invoice ${inv.doc_no})`,
+      });
+    }
+
+    if (r.receipt_id && r.location_id) {
+      const restocked = await this.stockValue([
+        { type: RECEIPT_STOCK_SOURCE, id: r.receipt_id },
+        { type: RETURN_STOCK_SOURCE, id: r.id },
+      ]);
+      if (!restocked.isZero()) {
+        const loc = await this.org.location(r.location_id);
+        out.push({
+          legalEntityId: loc.legalEntityId,
+          date: istDate(e.occurredAt),
+          amounts: { inventory: restocked.toFixed(4), cogs: restocked.toFixed(4) },
+          dimensions: { locationId: loc.id, channel: 'online', customerId: p.customerId ?? null },
+          sourceType: RETURN_STOCK_SOURCE,
+          sourceId: r.id,
+          postingKey: `rtn.return:${r.id}:cogs`,
+          narration: `Online return ${r.return_no} restocked`,
+        });
+      }
+    }
+    return out;
   }
 
-  /** `om.fulfilment.rto_received`: the parcel is back on stock (`rto_receipt`): Dr inventory, Cr COGS. */
-  async fromRto(e: OutboxEvent): Promise<PostingInput | null> {
+  /**
+   * `om.fulfilment.rto_received`: the parcel is back at the warehouse (DQ 9.9). Two journals:
+   * 1. The parcel is back on stock (`rto_receipt`): Dr inventory, Cr COGS.
+   * 2. The sale did not happen: a GST credit note against the fulfilment's invoice for the returned lines, with the
+   *    refund OMS recorded for them (OD-09: store credit, which RTN issues from this event; or the original method):
+   *    Dr sales returns + output GST, Cr store credit liability / gateway clearing. The customer advance was already
+   *    consumed by the invoice, so it is not touched. [ASM] The shipping charge is not refunded on RTO (OMS refunds the
+   *    goods), so the credit note carries only the goods.
+   */
+  async fromRto(e: OutboxEvent): Promise<MappedPosting> {
     const p = e.payload as {
       fulfilmentId: string;
       fulfilmentNo?: string;
@@ -744,20 +949,62 @@ export class TaxDocumentService {
       locationId: string;
       receiptId?: string;
       businessDate?: string;
+      refund?: { method?: string | null; amount?: string | null };
+      lines?: { orderLineId: string; qty: number }[];
     };
-    if (!p.receiptId) return null;
-    const restocked = await this.stockValue([{ type: RECEIPT_STOCK_SOURCE, id: p.receiptId }]);
-    if (restocked.isZero()) return null;
-    const loc = await this.org.location(p.locationId);
-    return {
-      legalEntityId: loc.legalEntityId,
-      date: p.businessDate ?? istDate(e.occurredAt),
-      amounts: { inventory: restocked.toFixed(4), cogs: restocked.toFixed(4) },
-      dimensions: { locationId: loc.id, channel: 'online', customerId: p.customerId ?? null },
-      sourceType: 'om.fulfilment',
-      sourceId: p.fulfilmentId,
-      narration: `RTO ${p.orderNo ?? ''} / ${p.fulfilmentNo ?? p.fulfilmentId} back on stock`,
-    };
+    const out: PostingInput[] = [];
+    const restocked = p.receiptId
+      ? await this.stockValue([{ type: RECEIPT_STOCK_SOURCE, id: p.receiptId }])
+      : Decimal.ZERO;
+    if (!restocked.isZero()) {
+      const loc = await this.org.location(p.locationId);
+      out.push({
+        legalEntityId: loc.legalEntityId,
+        date: p.businessDate ?? istDate(e.occurredAt),
+        amounts: { inventory: restocked.toFixed(4), cogs: restocked.toFixed(4) },
+        dimensions: { locationId: loc.id, channel: 'online', customerId: p.customerId ?? null },
+        sourceType: 'om.fulfilment',
+        sourceId: p.fulfilmentId,
+        postingKey: `event:${e.id}`,
+        narration: `RTO ${p.orderNo ?? ''} / ${p.fulfilmentNo ?? p.fulfilmentId} back on stock`,
+      });
+    }
+
+    const method = p.refund?.method;
+    const refund = D(p.refund?.amount);
+    const lines = (p.lines ?? []).filter((l) => l.qty > 0);
+    // Without a refund (nothing was paid for these lines) there is no payment to give back against the credit note.
+    const inv = method && refund.gt(0) && lines.length ? await this.onlineInvoice(p.fulfilmentId) : null;
+    if (inv) {
+      const date = p.businessDate ?? istDate(e.occurredAt);
+      const { doc, totals } = await this.onlineCreditNote(inv, {
+        sourceType: 'om.fulfilment',
+        sourceId: p.fulfilmentId,
+        sourceEventId: e.id,
+        date,
+        lines: lines.map((l) => ({
+          invoiceLineSourceId: l.orderLineId,
+          qty: l.qty,
+          sourceLineId: l.orderLineId,
+        })),
+      });
+      out.push({
+        legalEntityId: inv.legal_entity_id,
+        date: doc.doc_date,
+        currency: inv.currency,
+        amounts: {
+          sales_returns: totals.taxable.toFixed(4),
+          ...this.gstAmounts(totals),
+          [method === 'store_credit' ? 'store_credit_liability' : 'gateway_clearing']: refund.toFixed(4),
+        },
+        dimensions: { locationId: inv.location_id, channel: 'online', customerId: p.customerId ?? null },
+        sourceType: TAX_DOC_SUBJECT,
+        sourceId: doc.id,
+        postingKey: `credit_note:${doc.id}`,
+        narration: `RTO credit note ${doc.doc_no} (${p.orderNo ?? ''} / invoice ${inv.doc_no}, refund ${method})`,
+      });
+    }
+    return out;
   }
 
   private async totalsOf(doc: TaxDocRow): Promise<TaxTotals> {

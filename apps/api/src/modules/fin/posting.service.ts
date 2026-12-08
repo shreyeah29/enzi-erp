@@ -48,8 +48,13 @@ export interface PostingInput {
   kind?: 'auto' | 'revaluation';
 }
 
-/** Turns an outbox event into a posting input; null = nothing to post. */
-export type EventMapper = (event: OutboxEvent) => PostingInput | null | Promise<PostingInput | null>;
+/**
+ * Turns an outbox event into a posting input; null = nothing to post. A list posts several journals for one event, in
+ * order (e.g. an online return's GST credit note and its COGS reversal); every journal after the first needs its own
+ * posting key (the default for those is `event:<id>:<index>`).
+ */
+export type MappedPosting = PostingInput | null | (PostingInput | null)[];
+export type EventMapper = (event: OutboxEvent) => MappedPosting | Promise<MappedPosting>;
 
 interface RuleRow {
   id: string;
@@ -213,13 +218,14 @@ export class PostingService {
    */
   private async tryPost(
     e: OutboxEvent,
-    build: () => PostingInput | null | Promise<PostingInput | null>,
+    build: () => MappedPosting | Promise<MappedPosting>,
     postingDate?: string,
   ) {
     let input: PostingInput | null = null;
     try {
-      const built = await build();
-      if (!built) {
+      const mapped = await build();
+      const built = (Array.isArray(mapped) ? mapped : [mapped]).filter((x): x is PostingInput => !!x);
+      if (!built.length) {
         // Nothing to post any more (e.g. the sale was voided before its journal could post).
         await this.db.query(
           `UPDATE fin.unposted_event SET status = 'ignored', updated_at = now(), row_version = row_version + 1
@@ -228,21 +234,25 @@ export class PostingService {
         );
         return null;
       }
-      input = {
-        ...built,
-        date: postingDate ?? built.date,
-        sourceEventId: e.id,
-        // One journal per event, unless the mapper keys it to a document that several events carry (one OMS
-        // cancellation publishes one event per line).
-        postingKey: built.postingKey ?? `event:${e.id}`,
-      };
-      const j = await this.post(e.eventType, input);
+      let first: { id: string; journalNo: string; status: string } | null = null;
+      for (const [i, b] of built.entries()) {
+        input = {
+          ...b,
+          date: postingDate ?? b.date,
+          sourceEventId: e.id,
+          // One journal per event, unless the mapper keys it to a document that several events carry (one OMS
+          // cancellation publishes one event per line). A re-run after a park finds the journals already posted.
+          postingKey: b.postingKey ?? (i === 0 ? `event:${e.id}` : `event:${e.id}:${i}`),
+        };
+        const j = await this.post(e.eventType, input);
+        first ??= j;
+      }
       await this.db.query(
         `UPDATE fin.unposted_event SET status = 'posted', journal_id = $2, updated_at = now(), row_version = row_version + 1
          WHERE event_id = $1 AND status = 'pending'`,
-        [e.id, j.id],
+        [e.id, first!.id],
       );
-      return j;
+      return first;
     } catch (err) {
       if (!(err instanceof AppError) || !PARKABLE.has(err.code)) throw err;
       const payload = e.payload as { legalEntityId?: string; businessDate?: string };

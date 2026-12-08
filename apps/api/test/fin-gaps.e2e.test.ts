@@ -110,6 +110,11 @@ beforeAll(async () => {
     gapFree: true,
     taxRegistrationId: whGstin,
   });
+  // Online returns raise a GST credit note against the fulfilment invoice (0032).
+  await h.series('ECOM_CREDIT_NOTE', ow.org.legalEntities.in, `N${uniq().slice(-3)}`, {
+    gapFree: true,
+    taxRegistrationId: whGstin,
+  });
   os = await onlineStyle(h, ow, '1050');
   for (const k of os.skus) await stockAt(h, k.id, ow.org.locations.wh, 10);
 }, 180_000);
@@ -387,12 +392,12 @@ describe('FIN gap 3: GSTR-1 export (§8.2 FIN tax/gstr1-export)', () => {
   });
 
   it('exports the online invoice of the warehouse GSTIN in B2CS by ship-to state', async () => {
-    const docs = await h.db.query<{ doc_date: string; taxable_value: string }>(
-      `SELECT to_char(doc_date, 'YYYY-MM') AS doc_date, taxable_value::text FROM tax.tax_document
+    const docs = await h.db.query<{ doc_date: string; taxable_value: string; doc_kind: string }>(
+      `SELECT to_char(doc_date, 'YYYY-MM') AS doc_date, taxable_value::text, doc_kind FROM tax.tax_document
        WHERE tax_registration_id = $1 AND status = 'issued'`,
       [whGstin],
     );
-    expect(docs.length).toBeGreaterThanOrEqual(2); // the delivered order and the partly cancelled one
+    expect(docs.length).toBeGreaterThanOrEqual(3); // the delivered order, the partly cancelled one, the return credit note
     const period = docs[0]!.doc_date;
     const r = await h
       .http()
@@ -400,7 +405,11 @@ describe('FIN gap 3: GSTR-1 export (§8.2 FIN tax/gstr1-export)', () => {
       .set(w.fc.auth)
       .send({});
     expect(r.status, JSON.stringify(r.body)).toBe(201);
-    const taxable = docs.reduce((s, d) => s + Number(d.taxable_value), 0);
+    // Credit notes of online returns (0032) are netted in B2CS.
+    const taxable = docs.reduce(
+      (s, d) => s + (d.doc_kind === 'credit_note' ? -1 : 1) * Number(d.taxable_value),
+      0,
+    );
     const b2cs = r.body.data.b2cs as { pos: string; sply_ty: string; txval: number }[];
     expect(b2cs.every((x) => x.pos === '27' && x.sply_ty === 'INTRA')).toBe(true);
     expect(b2cs.reduce((s, x) => s + x.txval, 0)).toBeCloseTo(taxable, 2);

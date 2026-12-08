@@ -602,7 +602,10 @@ export class ReturnService {
       // Exchange: release (AC-33) or cancel.
       if (ex && ex.status === 'on_hold') {
         if (swapOk) {
-          await this.orders.releaseExchangeOrder(ex.replacement_id);
+          await this.orders.releaseExchangeOrder(ex.replacement_id, {
+            returnNo: r.return_no,
+            locationId: r.location_id,
+          });
           await updateRow(this.db, 'rtn.exchange', ex.id, { status: 'released', releasedAt: new Date() });
         } else
           await this.cancelExchange(r, `Return ${r.return_no}: the exchanged item did not pass inspection`);
@@ -813,7 +816,7 @@ export class ReturnService {
     });
   }
 
-  /** `om.order_line.cancelled`: a refund per policy as store credit (OD-09), once per OMS cancellation. */
+  /** `om.order_line.cancelled` / `om.fulfilment.rto_received`: a refund per policy as store credit (OD-09), once per OMS cancellation. */
   async onOrderCancelled(p: P) {
     const refund = (p.refund ?? {}) as P;
     const customerId = str(p.customerId);

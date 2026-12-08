@@ -581,6 +581,18 @@ export class FulfilmentService {
       await this.move(f, 'rto_receive');
       const lines = await this.shippedLines(f);
       for (const l of lines) await this.core.moveLine(l, 'return');
+      // [ASM] The "return received" message also covers a parcel returned to origin; RTN uses it for customer returns.
+      await this.core.notify(o, TEMPLATES.returnReceived, {});
+      // The lines are `returned`, not cancelled: no `om.order_line.cancelled` (FIN would release an advance the invoice
+      // already consumed). The refund travels on `om.fulfilment.rto_received` instead: RTN issues the store credit
+      // (once per cancellation, as for cancellations) and FIN raises the credit note and posts the refund.
+      const refund = await this.core.cancelAndRefund({
+        order: o,
+        lines,
+        reasonCode: 'RTO',
+        initiatedBy: 'system_rto',
+        publishCancelled: false,
+      });
       await this.outbox.publish('om.fulfilment.rto_received', FULFILMENT_SUBJECT, f.id, {
         fulfilmentId: f.id,
         fulfilmentNo: f.fulfilment_no,
@@ -598,15 +610,9 @@ export class FulfilmentService {
           qty: l.qty,
           lineTotal: l.line_total,
         })),
-      });
-      // [ASM] The "return received" message also covers a parcel returned to origin; RTN uses it for customer returns.
-      await this.core.notify(o, TEMPLATES.returnReceived, {});
-      await this.core.cancelAndRefund({
-        order: o,
-        lines,
-        reasonCode: 'RTO',
-        initiatedBy: 'system_rto',
-        publishCancelled: false,
+        // The refund per policy (OD-09), shaped as on `om.order_line.cancelled`.
+        cancellationId: refund.cancellationId,
+        refund: { method: refund.refundMethod, amount: refund.refundAmount },
       });
       await this.core.syncOrderStatus(o.id);
     });
