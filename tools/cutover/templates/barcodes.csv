@@ -1,0 +1,3 @@
+style_code,colour_code,size_code,barcode,symbology,is_primary
+TEE001,BLK,S,8901234500019,EAN13,false
+TEE001,BLK,M,8901234500026,EAN13,false

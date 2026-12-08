@@ -25,3 +25,6 @@ coverage/
 
 # Local file storage (development and tests)
 .data/
+
+# Cut-over loader run reports (tools/cutover): may hold business data, never committed
+cutover-runs/

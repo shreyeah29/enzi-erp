@@ -1,0 +1,3 @@
+price_list,style_code,colour_code,size_code,price,mrp,valid_from
+RETAIL_INR,TEE001,BLK,,1499.00,1499.00,2027-07-01
+MEMBER_INR,TEE001,BLK,,1349.00,1499.00,2027-07-01

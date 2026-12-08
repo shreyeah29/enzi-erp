@@ -198,6 +198,11 @@ export const AdjustmentIn = z.object({
           binId: z.uuid().optional(),
           stockStatus: z.enum(['available', 'quarantine', 'damaged']).default('available'),
           qtyDelta: Qty,
+          /** Only on OPENING_STOCK adjustments, where it is required: the cut-over unit cost (migration 0031). */
+          unitCost: z
+            .union([z.string().regex(/^\d+(\.\d{1,4})?$/), z.number().nonnegative()])
+            .transform(String)
+            .optional(),
           note: z.string().max(2000).optional(),
         })
         .refine((v) => !!v.skuId !== !!v.materialId, 'exactly one of skuId / materialId')

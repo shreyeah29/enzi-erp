@@ -39,7 +39,11 @@ interface AdjLine {
   bin_id: string | null;
   stock_status: 'available' | 'quarantine' | 'damaged';
   qty_delta: string;
+  unit_cost: string | null;
 }
+
+/** Cut-over opening stock (spec §15, migration 0031): valued at the unit cost on each line. */
+export const OPENING_STOCK_REASON = 'OPENING_STOCK';
 
 const SUBJECT = 'inv.adjustment';
 
@@ -112,6 +116,7 @@ export class AdjustmentService implements OnModuleInit {
   /** Create and submit (status `requested` = submitted for HO approval) [ASM: create and submit in one step]. */
   async request(v: S.AdjustmentIn) {
     const loc = await this.assertAt('inv.adjustment.request', v.locationId);
+    this.assertUnitCosts(v);
     return this.db.tx(async () => {
       const reasonCodeId = await this.org.assertReason('adjustment', v.reasonCode, v.note);
       const seq = await this.db.one<{ n: string }>(`SELECT nextval('inv.adjustment_seq')::text AS n`);
@@ -143,6 +148,7 @@ export class AdjustmentService implements OnModuleInit {
           binId: l.binId,
           stockStatus: l.stockStatus,
           qtyDelta: l.qtyDelta,
+          unitCost: l.unitCost,
           note: l.note,
         });
       }
@@ -162,6 +168,28 @@ export class AdjustmentService implements OnModuleInit {
         after: { ...a, lines: v.lines },
       });
       return this.get(a.id);
+    });
+  }
+
+  /**
+   * Opening stock at cut-over is a valued gain: every line adds stock and carries the unit cost it is loaded at, which
+   * re-weights the average cost like a receipt. Any other reason posts at the current average, so no unit cost.
+   */
+  private assertUnitCosts(v: S.AdjustmentIn) {
+    const opening = v.reasonCode === OPENING_STOCK_REASON;
+    v.lines.forEach((l, i) => {
+      if (opening && (l.unitCost === undefined || !Decimal.of(l.qtyDelta).gt(0)))
+        throw AppError.rule(
+          'INV_OPENING_STOCK_LINE',
+          'Opening stock lines add stock (qtyDelta > 0) and carry a unit cost',
+          { line: i + 1 },
+        );
+      if (!opening && l.unitCost !== undefined)
+        throw AppError.rule(
+          'INV_UNIT_COST_NOT_ALLOWED',
+          `A unit cost is allowed only on ${OPENING_STOCK_REASON} adjustments; others post at the average cost`,
+          { line: i + 1 },
+        );
     });
   }
 
@@ -237,6 +265,7 @@ export class AdjustmentService implements OnModuleInit {
         binId: l.bin_id,
         stockStatus: l.stock_status,
         qty: l.qty_delta,
+        unitCost: l.unit_cost,
         sourceType: SUBJECT,
         sourceId: a.id,
         sourceLineId: l.id,

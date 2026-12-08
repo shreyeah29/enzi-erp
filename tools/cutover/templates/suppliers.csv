@@ -1,0 +1,3 @@
+supplier_code,legal_name,supplier_type,country_code,currency,payment_term_code,tax_id,default_incoterm,email,status,bank_name,bank_account_name,bank_account_no,bank_swift_bic,bank_iban,bank_currency
+SUP-TIRUPUR1,Tirupur Knits Private Limited,factory,IN,INR,,33AAACT1234F1Z5,EXW,orders@tirupurknits.example,approved,State Bank of India,Tirupur Knits Pvt Ltd,000123456789,SBININBB104,,INR
+SUP-DHAKA1,Dhaka Apparel Works Ltd,factory,BD,USD,,,FOB,merch@dhakaapparel.example,approved,Dutch-Bangla Bank,Dhaka Apparel Works Ltd,1011100012345,DBBLBDDH,,USD

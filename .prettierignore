@@ -7,3 +7,4 @@ coverage/
 # Project rules and agent definitions keep their authored formatting
 CLAUDE.md
 .claude/
+cutover-runs/

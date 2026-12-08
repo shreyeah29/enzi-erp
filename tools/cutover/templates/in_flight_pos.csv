@@ -1,0 +1,3 @@
+legacy_po_no,legal_entity_code,supplier_code,po_type,ship_to_location_code,currency,incoterm,payment_term_code,po_date,ex_factory_date,status,style_code,colour_code,size_code,qty,unit_price
+LEG-PO-0001,ENZ-SG,SUP-DHAKA1,finished_goods,WH-BHIWANDI,USD,FOB,,2026-11-15,2027-03-31,issued,TEE001,BLK,S,300,4.20
+LEG-PO-0001,ENZ-SG,SUP-DHAKA1,finished_goods,WH-BHIWANDI,USD,FOB,,2026-11-15,2027-03-31,issued,TEE001,BLK,M,500,4.20

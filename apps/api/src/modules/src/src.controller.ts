@@ -60,6 +60,12 @@ export class SrcController {
   @Post('suppliers') @RequirePermission('src.supplier.manage') createSupplier(@Body() b: unknown) {
     return this.suppliers.create(parse(S.SupplierIn, b));
   }
+  /** Cut-over capture of suppliers already trading with ENZI, flagged `legacy_capture` [ASM OD-46]. */
+  @Post('suppliers/legacy-capture')
+  @RequirePermission('src.po.legacy_capture')
+  createLegacySupplier(@Body() b: unknown) {
+    return this.suppliers.create(parse(S.SupplierIn, b), { legacyCapture: true });
+  }
   @Get('suppliers/:id') @RequirePermission('src.supplier.view') supplier(
     @Param('id', ParseUUIDPipe) id: string,
   ) {
